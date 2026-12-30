@@ -33,7 +33,8 @@ const DATA_URL_PREFIX = /^data:image\/png;base64,/i;
 
 export async function auditAssetIntegrity(
   imagePaths: string[],
-  opts: AssetIntegrityOptions = {}
+  opts: AssetIntegrityOptions = {},
+  read: (path: string) => Buffer = readFileSync
 ): Promise<AssetIntegrityResult[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to clean-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;
@@ -44,7 +45,7 @@ export async function auditAssetIntegrity(
     let buffer: Buffer;
 
     try {
-      buffer = readFileSync(imagePath);
+      buffer = read(imagePath);
     } catch (error) {
       return fallbackResult(imagePath, [
         "Could not read file: " + errorMessage(error)

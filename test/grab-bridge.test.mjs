@@ -20,6 +20,10 @@ import { fileURLToPath } from 'node:url';
 import { createServer, request as httpRequest } from 'node:http';
 import vm from 'node:vm';
 
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const previousNoUsageLog = process.env.RAVEN_NO_USAGE_LOG;
 const sandboxNoNetwork = process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1';
 process.env.RAVEN_NO_USAGE_LOG = '1';

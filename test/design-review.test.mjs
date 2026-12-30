@@ -6,6 +6,10 @@ import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 process.env.RAVEN_DECISIONS_HOME = mkdtempSync(path.join(tmpdir(), 'raven-review-diff-'));
 const usageDir = mkdtempSync(path.join(tmpdir(), 'raven-review-usage-'));
 process.env.RAVEN_USAGE_LOG = path.join(usageDir, 'usage.jsonl');

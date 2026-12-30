@@ -9,6 +9,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { tmpdir } from 'node:os';
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GRAB = path.join(HERE, '..', 'browser', 'raven-grab.js');
 const DESKTOP = { width: 1440, height: 900 };

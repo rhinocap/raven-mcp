@@ -58,6 +58,8 @@ import { mapReferenceToTokens } from "./reference-tokens.js";
 
 // ── Path setup ──────────────────────────────────────────────────────
 
+import { MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, allowedFile, allowedPath, readAllowedFile, runWithTimeout } from "./safe-files.js";
+
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var PKG_ROOT = join(__dirname, "..");
 var DATA_DIR = join(PKG_ROOT, "src", "data");
@@ -1709,12 +1711,14 @@ function decisionImportFiles(repo: string, globs: string[]): string[] {
         walk(absolute);
       } else if (entry.isFile()) {
         var repoRelative = relative(repo, absolute).replace(/\\/g, "/");
-        if (matchers.some(function(matcher) { return matcher.test(repoRelative); })) matches.push(repoRelative);
+        matches.push(repoRelative);
       }
     }
   }
   walk(repo);
-  return matches.sort();
+  return runWithTimeout("Matching doc_globs", function() {
+    return matches.filter(function(file) { return matchers.some(function(matcher) { return matcher.test(file); }); });
+  }).sort();
 }
 
 function readDecisionImportDoc(repo: string, repoRelative: string): ImportDocResult {
@@ -1885,11 +1889,16 @@ function numberedDocMaterial(repoRelative: string, content: string): string {
 // several releases and summed to 63 against a stated 64, so only the totals —
 // which the count-asserting suites actually enforce — are claimed here.
 // Traced to docs/remote-mcp-scope.md §2; asserted at build time.
+function readAllowedSourceConfig(projectDir: string) {
+  allowedFile(join(projectDir, ".raven", "design-system-source.json"), MAX_SOURCE_BYTES);
+  return readSourceConfig(projectDir);
+}
+
 function resolveDesignSystemPath(projectDir?: string, designFilePath?: string): string {
-  if (designFilePath) return resolve(designFilePath);
-  if (!projectDir) throw new Error("Provide project_dir or design_file_path");
-  var config = readSourceConfig(projectDir);
-  return resolve(projectDir, config.source.path);
+  if (!designFilePath && !projectDir) throw new Error("Provide project_dir or design_file_path");
+  var path = designFilePath ? resolve(designFilePath) : resolve(projectDir!, readAllowedSourceConfig(projectDir!).source.path);
+  allowedFile(path, MAX_SOURCE_BYTES);
+  return path;
 }
 
 const REMOTE_GATED_TOOLS = new Set<string>([
@@ -3462,6 +3471,7 @@ server.tool(
   },
   async ({ path }) => {
     try {
+      allowedFile(path, MAX_SOURCE_BYTES);
       var doc = readDesignMd(path);
       return {
         content: [{
@@ -3511,6 +3521,7 @@ server.tool(
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
         if (existsSync(designPath)) {
+          allowedFile(designPath, MAX_SOURCE_BYTES);
           var designDoc = readDesignMd(designPath);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
@@ -3541,6 +3552,7 @@ server.tool(
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
         if (existsSync(designPath)) {
+          allowedFile(designPath, MAX_SOURCE_BYTES);
           var designDoc = readDesignMd(designPath);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
@@ -3563,6 +3575,7 @@ server.tool(
   },
   async ({ path, from }) => {
     try {
+      allowedPath(path);
       var doc = await initDesignMd(path, from);
       return {
         content: [{
@@ -3613,6 +3626,7 @@ server.tool(
   },
   async ({ path, set, rename, remove }) => {
     try {
+      allowedFile(path, MAX_SOURCE_BYTES);
       var doc = updateDesignMd(path, { set: set as DesignMdUpdateSet | undefined, rename: rename, remove: remove });
       return {
         content: [{
@@ -3656,6 +3670,7 @@ server.tool(
       if ((motionProfile === "") !== (motionProject === "")) throw new Error("profile and project go together: pass both or neither");
       if (motionProject && !/^[a-z0-9][a-z0-9-_.]{0,63}$/i.test(motionProject)) throw new Error("project must match /^[a-z0-9][a-z0-9-_.]{0,63}$/i");
       if (motionProfile) await getTasteProfile(tasteStore, motionProfile);
+      if (path) allowedFile(path, MAX_SOURCE_BYTES);
       var session = await startGrabSession(path, port, proxy_target, role, {
         motion: { store: tasteStore, ...(motionProfile ? { profile: motionProfile, project: motionProject } : {}) }
       });
@@ -3839,6 +3854,18 @@ server.tool(
     }
   }
 );
+
+function readImage(path: string): Buffer {
+  return readAllowedFile(path, MAX_IMAGE_BYTES);
+}
+
+function readReferencePng(path: string): Buffer {
+  var png = readImage(path);
+  if (png.length < 24 || png.toString("latin1", 0, 8) !== "\x89PNG\r\n\x1a\n" || png.toString("latin1", 12, 16) !== "IHDR") {
+    throw new Error(path + " is not a PNG");
+  }
+  return png;
+}
 
 // A path only counts as an image if a regular file is there. statSync follows
 // symlinks and throws on a missing or dangling target, which is the answer this
@@ -4132,7 +4159,10 @@ server.tool(
       }
       if (!source) throw new Error("Pass ref_id or captured — there is nothing to translate.");
       var vocabulary = tokens as FlattenedDesignToken[] | undefined;
-      if (design_file_path) vocabulary = readDesignMd(design_file_path).tokens;
+      if (design_file_path) {
+        allowedFile(design_file_path, MAX_SOURCE_BYTES);
+        vocabulary = readDesignMd(design_file_path).tokens;
+      }
       if (!vocabulary) throw new Error("Pass design_file_path or tokens — there is no token vocabulary to map onto.");
       var mapped = mapReferenceToTokens(source, vocabulary, { properties, thresholds });
       return {
@@ -4707,7 +4737,7 @@ server.tool(
   "Detect PNG exports whose content is sliced/cut off at the bottom edge (e.g. a Figma export that ended mid-form). Dimension/ratio checks cannot catch cut content inside a correctly-sized file; this measures per-pixel luminance variance in the bottom strip — uniform background = clean, high-variance UI content running into the edge = likely-sliced. Accepts filesystem paths to PNGs.",
   { image_paths: z.array(z.string()).describe("Filesystem paths to PNG files to check for sliced/cut-off bottom content.") },
   async function({ image_paths }) {
-    var results = await auditAssetIntegrity(image_paths || []);
+    var results = await auditAssetIntegrity(image_paths || [], {}, readImage);
     return { content: [{ type: "text" as const, text: JSON.stringify({ tool: "audit_asset_integrity", results: results }, null, 2) }] };
   }
 );
@@ -4788,10 +4818,10 @@ server.tool(
 
     var frameVerdicts = hasFrames ? auditDeviceFrames(frames as any) : [];
     var clipVerdicts = hasClips
-      ? await auditClipMotion((clips as any[]).map(function (c) { return { label: c.label, firstFramePath: c.first_frame, lastFramePath: c.last_frame }; }))
+      ? await auditClipMotion((clips as any[]).map(function (c) { return { label: c.label, firstFramePath: c.first_frame, lastFramePath: c.last_frame }; }), {}, readImage)
       : [];
     var edgeVerdicts = hasEdges
-      ? await auditFrameEdges((edge_frames as any[]).map(function (e) { return { label: e.label, framePath: e.frame }; }))
+      ? await auditFrameEdges((edge_frames as any[]).map(function (e) { return { label: e.label, framePath: e.frame }; }), {}, readImage)
       : [];
 
     var croppedCount = frameVerdicts.filter(function (v) { return v.verdict === "cropped" || v.verdict === "distorted" || v.verdict === "letterboxed"; }).length;
@@ -4843,7 +4873,7 @@ server.tool(
       var path = file_paths[i];
       var content = "";
       try {
-        content = readFileSync(path, "utf8");
+        content = readAllowedFile(path, MAX_SOURCE_BYTES).toString("utf8");
       } catch (error) {
         read_warnings.push(path + ": " + (error as Error).message);
       }
@@ -8398,6 +8428,12 @@ server.tool(
   },
   async function ({ repo_path, doc_globs, max_commits, max_chunk_chars }) {
     var repo = resolve(repo_path);
+    try {
+      allowedPath(repo_path);
+      if (doc_globs.some(function(glob) { return glob.length > 200; })) throw new Error("each doc_globs pattern may be at most 200 characters");
+    } catch (error) {
+      return { content: [{ type: "text" as const, text: "repo_path " + (error as Error).message }], isError: true };
+    }
     var directoryExists = false;
     try {
       directoryExists = existsSync(repo) && statSync(repo).isDirectory();
@@ -8744,9 +8780,12 @@ server.tool(
             // Screenshot reference (mobile): traits come from the pixels.
             // Only the scheme/luminance subset is derivable from an image —
             // the consistency check is null-safe over the rest.
-            var pngBuffer = await readFile(refInput.url);
+            var pngBuffer = readReferencePng(refInput.url.trim());
             entry.traits = await screenTraitsFromImage(pngBuffer);
             entry.captured_at = new Date().toISOString();
+          } else if (!/^\s*https?:/i.test(refInput.url)) {
+            // Never open file: or another local scheme; the bind below
+            // rejects anything that is not http(s) or a .png path.
           } else {
             var refCap = await capturePage(refInput.url, { scroll_settle: true, collectTraits: true });
             if (refCap.traits) entry.traits = refCap.traits;
@@ -9201,6 +9240,7 @@ server.tool(
   },
   async function({ project_dir, source_kind, design_file_path, platform, aliases }) {
     try {
+      allowedPath(join(project_dir, ".raven", "design-system-source.json"));
       var config = configureSource(project_dir, { source: { kind: source_kind, path: design_file_path || "DESIGN.md" }, platform: platform || "web-pointer", aliases: aliases });
       return { content: [{ type: "text" as const, text: JSON.stringify(config, null, 2) }] };
     } catch (err) {
@@ -9237,7 +9277,7 @@ server.tool(
   },
   async function({ project_dir, design_file_path, baseline, platform }) {
     try {
-      var config = project_dir && !design_file_path ? readSourceConfig(project_dir) : null;
+      var config = project_dir && !design_file_path ? readAllowedSourceConfig(project_dir) : null;
       var path = resolveDesignSystemPath(project_dir, design_file_path);
       var report = diffDesignSystem(inventoryFromDesignMd(path), baseline || "raven-canonical", { platform: platform || (config ? config.platform : "web-pointer"), projectAliases: config && config.aliases ? config.aliases : undefined });
       return { content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }] };

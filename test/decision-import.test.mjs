@@ -8,6 +8,10 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { buildImportExtractionPrompt } from '../dist/decision-graph.js';
 
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const execFileAsync = promisify(execFile);
 
 process.env.RAVEN_NO_USAGE_LOG = '1';

@@ -108,7 +108,8 @@ export function auditDeviceFrames(
 
 export async function auditClipMotion(
   inputs: ClipMotionInput[],
-  opts: MotionOptions = {}
+  opts: MotionOptions = {},
+  read: (path: string) => Buffer = readFileSync
 ): Promise<MotionVerdict[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to inconclusive-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;
@@ -121,13 +122,14 @@ export async function auditClipMotion(
       ]);
     }
 
-    return auditClipMotionInput(input, readPng, opts);
+    return auditClipMotionInput(input, readPng, opts, read);
   });
 }
 
 export async function auditFrameEdges(
   inputs: FrameEdgeInput[],
-  opts: ImageEdgeOptions = {}
+  opts: ImageEdgeOptions = {},
+  read: (path: string) => Buffer = readFileSync
 ): Promise<ImageEdgeVerdict[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to inconclusive-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;
@@ -145,7 +147,7 @@ export async function auditFrameEdges(
 
     let png: DecodedPng;
     try {
-      png = readPng(readFileSync(input.framePath));
+      png = readPng(read(input.framePath));
     } catch (error) {
       results.push(inconclusiveEdge(input.label, "Could not read/decode frame PNG: " + errorMessage(error)));
       continue;
@@ -383,7 +385,8 @@ function fillVerdict(
 function auditClipMotionInput(
   input: ClipMotionInput,
   readPng: (buffer: Buffer) => DecodedPng,
-  opts: MotionOptions
+  opts: MotionOptions,
+  read: (path: string) => Buffer
 ): MotionVerdict {
   const warnings: string[] = [];
   const grid = Math.max(1, Math.round(opts.grid ?? 6));
@@ -395,13 +398,13 @@ function auditClipMotionInput(
   let last: DecodedPng;
 
   try {
-    first = readPng(readFileSync(input.firstFramePath));
+    first = readPng(read(input.firstFramePath));
   } catch (error) {
     return inconclusiveMotion(input.label, ["Could not read/decode first frame PNG: " + errorMessage(error)]);
   }
 
   try {
-    last = readPng(readFileSync(input.lastFramePath));
+    last = readPng(read(input.lastFramePath));
   } catch (error) {
     return inconclusiveMotion(input.label, ["Could not read/decode last frame PNG: " + errorMessage(error)]);
   }

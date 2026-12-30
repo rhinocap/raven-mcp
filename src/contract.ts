@@ -1,3 +1,8 @@
+import { runWithTimeout } from "./safe-files.js";
+
+const MAX_PATTERN_LENGTH = 200;
+const MAX_MATCH_LENGTH = 64;
+
 export type ContractSpec = {
   mode?: "tokens" | "envelope";
   tokens?: string[];
@@ -266,6 +271,9 @@ function tokenBlockReasons(layers: LayerReport[], inconsistentTokens: string[]):
 function auditEnvelopeContract(spec: ContractSpec, files: FileInput[]): ContractResult {
   const fields = spec.fields || [];
   const hasSchemaVersionPattern = typeof spec.schemaVersionPattern === "string";
+  if (typeof spec.schemaVersionPattern === "string" && spec.schemaVersionPattern.length > MAX_PATTERN_LENGTH) {
+    throw new Error("schemaVersionPattern is longer than " + MAX_PATTERN_LENGTH + " characters");
+  }
   const schemaVersionPattern =
     typeof spec.schemaVersionPattern === "string"
       ? new RegExp(spec.schemaVersionPattern)
@@ -273,6 +281,13 @@ function auditEnvelopeContract(spec: ContractSpec, files: FileInput[]): Contract
   const schemaVersions: Record<string, string | null> = {};
   const missingFields: Record<string, string[]> = {};
   const layers: LayerReport[] = [];
+  // Full matches, so that versions are compared before they are shortened.
+  const matches = schemaVersionPattern
+    ? runWithTimeout("schemaVersionPattern", () => files.map((file) => {
+        const match = schemaVersionPattern.exec(file.content);
+        return match && typeof match[1] === "string" ? match[1] : null;
+      }))
+    : [];
 
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
@@ -284,10 +299,8 @@ function auditEnvelopeContract(spec: ContractSpec, files: FileInput[]): Contract
     };
 
     if (schemaVersionPattern) {
-      const match = schemaVersionPattern.exec(file.content);
-      const schemaVersion = match && typeof match[1] === "string" ? match[1] : null;
-      layer.schema_version = schemaVersion;
-      schemaVersions[file.path] = schemaVersion;
+      layer.schema_version = shorten(matches[i]);
+      schemaVersions[file.path] = matches[i];
     }
 
     const fileMissingFields = missingLiteralFields(fields, file.content);
@@ -304,7 +317,9 @@ function auditEnvelopeContract(spec: ContractSpec, files: FileInput[]): Contract
   };
 
   if (hasSchemaVersionPattern) {
-    crossLayer.schema_versions = schemaVersions;
+    crossLayer.schema_versions = Object.fromEntries(
+      Object.entries(schemaVersions).map(([path, version]) => [path, shorten(version)])
+    );
   }
 
   const blockReasons = envelopeBlockReasons(
@@ -321,6 +336,10 @@ function auditEnvelopeContract(spec: ContractSpec, files: FileInput[]): Contract
     cross_layer: crossLayer,
     block_reasons: blockReasons
   };
+}
+
+function shorten(version: string | null): string | null {
+  return version === null ? null : version.slice(0, MAX_MATCH_LENGTH);
 }
 
 function missingLiteralFields(fields: string[], content: string): string[] {
@@ -446,7 +465,7 @@ function formatVersionGroups(versionGroups: {
 
   for (let i = 0; i < versionGroups.versions.length; i += 1) {
     const version = versionGroups.versions[i];
-    formattedGroups.push("'" + version + "' in " + formatPaths(versionGroups.pathsByVersion[version]));
+    formattedGroups.push("'" + shorten(version) + "' in " + formatPaths(versionGroups.pathsByVersion[version]));
   }
 
   return formattedGroups.join(", ");
