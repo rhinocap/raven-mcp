@@ -50,8 +50,20 @@
     "mcp_config": {
       "command": "node",
       "args": [
-        "${__dirname}/dist/index.js"
+        "${__dirname}/dist/index.js",
+        "--allowed-dirs",
+        "${user_config.allowed_dirs}"
       ]
+    }
+  },
+  "user_config": {
+    "allowed_dirs": {
+      "type": "directory",
+      "title": "Folders Raven may open",
+      "description": "Raven's local tools open files only inside these folders. Add your project folders and the folders where you keep screenshots and exports.",
+      "multiple": true,
+      "required": false,
+      "default": []
     }
   },
   "tools": [

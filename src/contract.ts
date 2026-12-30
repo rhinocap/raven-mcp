@@ -45,7 +45,20 @@ export function auditContract(spec: ContractSpec, files: FileInput[]): ContractR
     return auditEnvelopeContract(spec, files);
   }
 
-  return auditTokenContract(spec, files);
+  const tokenResult = auditTokenContract(spec, files);
+  // A spec that names no mode gets every check it asks for, not only the tokens.
+  if (spec.mode || !spec.schemaVersionPattern) {
+    return tokenResult;
+  }
+  const envelope = auditEnvelopeContract(spec, files);
+  const blockReasons = tokenResult.block_reasons.concat(envelope.block_reasons);
+  return {
+    verdict: blockReasons.length > 0 ? "BLOCK" : "PASS",
+    mode: tokenResult.mode,
+    layers: tokenResult.layers.map((layer, i) => ({ ...layer, schema_version: envelope.layers[i].schema_version })),
+    cross_layer: { ...envelope.cross_layer, inconsistent_tokens: tokenResult.cross_layer.inconsistent_tokens },
+    block_reasons: blockReasons
+  };
 }
 
 function resolveMode(spec: ContractSpec): ContractMode {
@@ -58,6 +71,10 @@ function resolveMode(spec: ContractSpec): ContractMode {
   }
 
   if (spec.fields && spec.fields.length > 0) {
+    return "envelope";
+  }
+
+  if (spec.schemaVersionPattern) {
     return "envelope";
   }
 

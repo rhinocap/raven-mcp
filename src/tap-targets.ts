@@ -10,6 +10,7 @@
  * concrete fix suggestion. Results sorted worst-first (largest combined deficit).
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import {
   applyDeviceEmulation,
   CaptureUnavailableError,
@@ -180,7 +181,7 @@ export async function auditTapTargetsUrl(
 
     const page = await browser.newPage();
     const mobileEmulation = await applyDeviceEmulation(page, viewport, warnings);
-    await page.goto(url, {
+    const navigation = await gotoAllowed(page, url, {
       waitUntil: "load",
       timeout: opts?.timeoutMs ?? 30000,
     });
@@ -322,6 +323,7 @@ export async function auditTapTargetsUrl(
     result.viewport = viewport;
     result.mobile_emulation = mobileEmulation;
     result.warnings.push(...warnings);
+    navigation.check();
     return result;
   } finally {
     if (browser) {

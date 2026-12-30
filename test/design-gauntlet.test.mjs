@@ -38,6 +38,10 @@ import {
 } from '../dist/design-gauntlet.js';
 import { buildServer } from '../dist/index.js';
 
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 // n distinct values with equal counts — vocabularyCount reads this as n.
 function mkTally(n, count = 10) {
   return Array.from({ length: n }, (_, i) => ({ value: 'v' + i, count }));

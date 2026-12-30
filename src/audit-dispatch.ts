@@ -316,6 +316,20 @@ function reportGrade(failures: number, warnings: number, nativeGrades: string[])
   return computed;
 }
 
+var UNREAD_INPUT = /^Could not read|outside the project folder|is not a regular file|is larger than|only http\(s\)/;
+
+function hasUnreadInput(payload: unknown): boolean {
+  var value = (payload || {}) as Record<string, any>;
+  if (value.coverage && value.coverage.succeeded === 0) return true;
+  return [value.results, value.clips, value.edge_frames].some(function(rows) {
+    return Array.isArray(rows) && rows.some(function(row: any) {
+      return [row && row.reason].concat((row && row.warnings) || []).some(function(text) {
+        return typeof text === "string" && UNREAD_INPUT.test(text);
+      });
+    });
+  });
+}
+
 function findingsKey(tool: string): string {
   return tool.indexOf("audit_") === 0 ? tool.slice(6) : tool;
 }
@@ -339,6 +353,7 @@ export async function dispatchAudit(input: AuditInput, options: AuditDispatchOpt
   var failures = 0;
   var warnings = 0;
   var nativeGrades: string[] = [];
+  var unread = false;
 
   for (var tool of tools) {
     var args = subAuditArgs(tool, input);
@@ -367,8 +382,11 @@ export async function dispatchAudit(input: AuditInput, options: AuditDispatchOpt
       failures += counts.failures;
       warnings += counts.warnings;
       if (counts.grade) nativeGrades.push(counts.grade);
+      if (hasUnreadInput(payload)) unread = true;
     } catch (error) {
-      skipped.push({ tool: tool, reason: error instanceof Error ? error.message : String(error) });
+      var reason = error instanceof Error ? error.message : String(error);
+      if (UNREAD_INPUT.test(reason)) unread = true;
+      skipped.push({ tool: tool, reason: reason });
     }
   }
 
@@ -381,6 +399,12 @@ export async function dispatchAudit(input: AuditInput, options: AuditDispatchOpt
       : warnings > 0
         ? warnings + " warning" + (warnings === 1 ? "" : "s") + " — review the flagged findings"
         : ran.length > 0 ? "No failures found in the audits that ran" : "No applicable audits ran";
+  // No grade for a target that was not read: an A or B would claim a check.
+  var grade = reportGrade(failures, warnings, nativeGrades);
+  if (unread && failures === 0) {
+    grade = "N/A";
+    next = "Not graded: an input could not be read. See skipped and findings.";
+  }
 
   return {
     surface: surface,
@@ -388,7 +412,7 @@ export async function dispatchAudit(input: AuditInput, options: AuditDispatchOpt
     project: input.project || null,
     ran: ran,
     skipped: skipped,
-    summary: { grade: reportGrade(failures, warnings, nativeGrades), failures: failures, warnings: warnings },
+    summary: { grade: grade, failures: failures, warnings: warnings },
     findings: findings,
     next: next
   };

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { assertPageUrl, gotoAllowed } from "./safe-files.js";
 import type { ImageEdgeSample } from "./asset-integrity.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -482,6 +483,7 @@ export async function capturePage<T = unknown>(url: string, opts?: CaptureOption
   if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
   try {
+    assertPageUrl(url);
     try {
       browser = await launchAuditChromium() as unknown as BrowserLike;
       if (signal && signal.aborted) throw new CaptureAbortedError(url);
@@ -520,7 +522,7 @@ export async function capturePage<T = unknown>(url: string, opts?: CaptureOption
       await opts.beforeNavigate(page);
     }
 
-    await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
+    const navigation = await gotoAllowed(page, url, { waitUntil: "load", timeout: timeoutMs });
     await waitForCustomElementsHydration(page, warnings);
 
     if (theme) {
@@ -627,6 +629,7 @@ export async function capturePage<T = unknown>(url: string, opts?: CaptureOption
       }
     }
 
+    navigation.check();
     const result: CaptureResult<T> = {
       url: url,
       renderedHtml: renderedHtml,
@@ -1330,6 +1333,7 @@ function captureFileUrlWithoutBrowser(
   if (!url.startsWith("file://")) {
     return null;
   }
+  assertPageUrl(url);
 
   let html = "";
   try {
@@ -2348,7 +2352,7 @@ export async function verifyFindings(
     }
 
     if (target.url) {
-      await page.goto(target.url, { waitUntil: "load" });
+      await gotoAllowed(page, target.url, { waitUntil: "load" });
     } else if (target.html) {
       await page.setContent(target.html, { waitUntil: "load" });
     }
@@ -2409,6 +2413,7 @@ function staticHtmlForTarget(target: VerifyTarget): string | null {
   }
 
   try {
+    assertPageUrl(target.url);
     return readFileSync(fileURLToPath(target.url), "utf-8");
   } catch {
     return null;

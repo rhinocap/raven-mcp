@@ -12,6 +12,7 @@
  *   (c) WEIGHT LADDER  — distinct fontWeights; flag >4 weights or non-standard values.
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import { CaptureUnavailableError } from "./capture.js";
 
 export { CaptureUnavailableError };
@@ -405,7 +406,7 @@ export async function auditTypographyUrl(
       }
     }
 
-    await page.goto(url, {
+    const navigation = await gotoAllowed(page, url, {
       waitUntil: "load",
       timeout: opts?.timeoutMs ?? 30000,
     });
@@ -517,6 +518,7 @@ export async function auditTypographyUrl(
 
     const result = auditTypographySnapshot(nodes);
     result.url = url;
+    navigation.check();
     return result;
   } finally {
     if (browser) {

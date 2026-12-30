@@ -190,9 +190,14 @@ export function extractComponentManifest(frontmatter: DesignMdNode): { component
   return { components: components, problems: problems };
 }
 
-export function readDesignMd(path: string): ParsedDesignMd & { path: string; tokens: FlattenedDesignToken[] } {
+type ReadText = (path: string) => string;
+function readUtf8(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+export function readDesignMd(path: string, read: ReadText = readUtf8): ParsedDesignMd & { path: string; tokens: FlattenedDesignToken[] } {
   var abs = resolve(path);
-  var raw = readFileSync(abs, "utf8");
+  var raw = read(abs);
   var parsed = parseDesignMd(raw);
   return {
     path: abs,
@@ -227,13 +232,13 @@ export async function initDesignMd(path: string, source: DesignMdInitSource): Pr
   };
 }
 
-export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }): DesignMdUpdateResult {
+export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }, read: ReadText = readUtf8): DesignMdUpdateResult {
   var abs = resolve(path);
   if (!existsSync(abs)) {
     throw new Error("DESIGN.md not found at " + abs);
   }
 
-  var raw = readFileSync(abs, "utf8");
+  var raw = read(abs);
   var parsed = parseDesignMd(raw);
   var updated = deepClone(parsed.frontmatter);
   var rawParts = splitRawDesignMd(raw);

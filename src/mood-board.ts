@@ -26,6 +26,7 @@
 //      engine, and a mood board is the moment a human looks and says "yes,
 //      that" — generating past that look would delete the reason to look.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { allowedPath } from "./safe-files.js";
 import { basename, join, resolve } from "node:path";
 import {
   getTasteProfile,
@@ -358,7 +359,8 @@ function localImages(
       // statSync().isFile(), not existsSync — a directory at the path is this
       // codebase's own known failure shape and must read as unusable, not
       // fall into readFileSync's EISDIR with a less specific message.
-      const stat = statSync(imagePath);
+      const realImagePath = allowedPath(imagePath);
+      const stat = statSync(realImagePath);
       if (!stat.isFile()) {
         warnings.push("Local image '" + rawPath + "' is not a regular file — skipped.");
         continue;
@@ -380,7 +382,7 @@ function localImages(
         warnings.push("Local image '" + rawPath + "' (" + stat.size + " bytes) exceeds the per-image embed cap — skipped.");
         continue;
       }
-      bytes = readFileSync(imagePath);
+      bytes = readFileSync(realImagePath);
     } catch (error) {
       warnings.push("Local image '" + rawPath + "' could not be read (" + String(error instanceof Error ? error.message : error) + ") — skipped.");
       continue;

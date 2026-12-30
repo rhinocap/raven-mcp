@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 export type AssetIntegrityResult = {
   path: string;
   bottom_variance: number;
-  verdict: "clean" | "likely-sliced";
+  verdict: "clean" | "likely-sliced" | "inconclusive";
   confidence: number;
   warnings: string[];
 };
@@ -76,7 +76,8 @@ function fallbackResult(path: string, warnings: string[]): AssetIntegrityResult 
   return {
     path,
     bottom_variance: 0,
-    verdict: "clean",
+    // Nothing was measured, so this is never "clean".
+    verdict: "inconclusive",
     confidence: 0,
     warnings
   };

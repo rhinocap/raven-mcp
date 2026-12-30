@@ -18,6 +18,7 @@
  *   · diffScreenshots          (baseline vs post-interaction state diff)
  */
 
+import { PathRefused, assertPageUrl } from "./safe-files.js";
 import { capturePage, verifyFindings, CaptureUnavailableError } from "./capture.js";
 import type { Interaction, Theme, VerifiableFinding, FindingVerdict } from "./capture.js";
 import { runPageChecks } from "./page-checks.js";
@@ -153,6 +154,7 @@ export async function auditUrl(url: string, opts: AuditUrlOptions = {}): Promise
       });
     }
   } catch (error) {
+    if (error instanceof PathRefused) throw error;
     if (error instanceof CaptureUnavailableError) {
       return unavailableResult(url, viewports, themes);
     }
@@ -176,6 +178,7 @@ export async function auditUrl(url: string, opts: AuditUrlOptions = {}): Promise
           timeoutMs
         });
       } catch (error) {
+        if (error instanceof PathRefused) throw error;
         if (error instanceof CaptureUnavailableError) {
           return unavailableResult(url, viewports, themes);
         }
@@ -222,6 +225,7 @@ export async function auditUrl(url: string, opts: AuditUrlOptions = {}): Promise
           warnings.push(vpLabel + "/" + theme + " verification: " + warning);
         }
       } catch (error) {
+        if (error instanceof PathRefused) throw error;
         warnings.push("page-check verification failed (" + vpLabel + "/" + theme + "): " + errorMessage(error));
       }
 
@@ -324,6 +328,7 @@ export async function auditUrl(url: string, opts: AuditUrlOptions = {}): Promise
             });
           }
         } catch (error) {
+          if (error instanceof PathRefused) throw error;
           warnings.push("hover-state diff failed (" + vpLabel + "/" + theme + "): " + errorMessage(error));
         }
       }
@@ -430,6 +435,7 @@ export async function auditUrl(url: string, opts: AuditUrlOptions = {}): Promise
           });
         }
       } catch (error) {
+        if (error instanceof PathRefused) throw error;
         if (error instanceof CaptureUnavailableError) {
           return unavailableResult(url, viewports, themes);
         }

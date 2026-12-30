@@ -38,12 +38,12 @@ export function configureSource(projectDir: string, config: any): SourceConfig {
   return stored;
 }
 
-export function readSourceConfig(projectDir: string): SourceConfig {
-  return JSON.parse(readFileSync(join(resolve(projectDir), ".raven", "design-system-source.json"), "utf8"));
+export function readSourceConfig(projectDir: string, read: (path: string) => string = function(path) { return readFileSync(path, "utf8"); }): SourceConfig {
+  return JSON.parse(read(join(resolve(projectDir), ".raven", "design-system-source.json")));
 }
 
-export function inventoryFromDesignMd(path: string): DesignSystemInventory {
-  var doc = readDesignMd(path);
+export function inventoryFromDesignMd(path: string, read?: (path: string) => string): DesignSystemInventory {
+  var doc = readDesignMd(path, read);
   var manifest = extractComponentManifest(doc.frontmatter);
   var diagnostics = manifest.problems.slice();
   if (manifest.components.length === 0) diagnostics.push("no component declarations found — component coverage is unknown, not missing");

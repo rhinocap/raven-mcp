@@ -5,6 +5,7 @@
 // file). RAVEN_ALLOWED_DIRS adds folders, separated like PATH.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep, win32 } from "node:path";
 import { runInNewContext } from "node:vm";
 
@@ -16,22 +17,43 @@ function realOrNull(path: string): string | null {
   try { return realpathSync(path); } catch (_error) { return null; }
 }
 
+export class PathRefused extends Error {}
+
+// RAVEN_ALLOWED_DIRS, plus the folders after --allowed-dirs on the command line
+// (Claude Desktop can only pass a list of folders as arguments).
+function configuredDirs(): string[] {
+  var flag = process.argv.indexOf("--allowed-dirs");
+  return (process.env.RAVEN_ALLOWED_DIRS || "").split(delimiter)
+    .concat(flag === -1 ? [] : process.argv.slice(flag + 1))
+    // "${...}" is an extension setting that was left empty.
+    .filter(function (entry) { return entry !== "" && !entry.startsWith("${"); });
+}
+
+function expandHome(entry: string): string {
+  return entry.startsWith("~/") ? join(homedir(), entry.slice(2)) : entry;
+}
+
+function isFolder(path: string): boolean {
+  try { return statSync(path).isDirectory(); } catch (_error) { return false; }
+}
+
 function allowedRoots(): string[] {
   var roots: string[] = [];
   var cwd = realOrNull(process.cwd());
   if (cwd && cwd !== parse(cwd).root && cwd !== realOrNull(homedir())) roots.push(cwd);
-  for (var entry of (process.env.RAVEN_ALLOWED_DIRS || "").split(delimiter)) {
-    if (!entry) continue;
-    var real = realOrNull(entry.startsWith("~/") ? join(homedir(), entry.slice(2)) : entry);
-    if (real) roots.push(real);
+  for (var entry of configuredDirs()) {
+    var real = realOrNull(expandHome(entry));
+    if (real && isFolder(real)) roots.push(real);
   }
   return roots;
 }
 
 function refused(input: string): Error {
   var roots = allowedRoots();
-  return new Error(input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") +
-    "). To allow it, add its folder to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server.");
+  var ignored = configuredDirs().filter(function (entry) { return !isFolder(expandHome(entry)); });
+  return new PathRefused(input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") +
+    "). To allow it, add its folder to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server." +
+    (ignored.length ? " Ignored in RAVEN_ALLOWED_DIRS because no such folder exists: " + ignored.join(", ") + "." : ""));
 }
 
 /**
@@ -99,4 +121,55 @@ export function runWithTimeout<T>(what: string, fn: () => T): T {
     if ((error as NodeJS.ErrnoException).code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
     throw new Error(what + " took more than " + PATTERN_TIMEOUT_MS + " ms and was stopped. Use a simpler pattern.");
   }
+}
+
+// A page address: web and inline data as before, file: inside an allowed folder,
+// nothing else (view-source:file: would read a file).
+export function assertPageUrl(url: string): void {
+  var parsed: URL;
+  try { parsed = new URL(url); } catch (_error) { return; } // the browser rejects it
+  if (parsed.protocol === "file:") assertFileUrl(url);
+  else if (["http:", "https:", "data:", "about:"].indexOf(parsed.protocol) === -1) {
+    throw new PathRefused("only http(s), data and local file addresses can be opened: " + url);
+  }
+}
+
+function assertFileUrl(url: string): void {
+  if (!/^file:/i.test(url)) return;
+  var path: string;
+  try { path = fileURLToPath(url); } catch (_error) { throw refused(url); }
+  allowedPath(path);
+}
+
+/**
+ * page.goto under the folder rule. For a local page, every file the browser
+ * asks for (frames, scripts, styles, images, later navigations) must be inside an
+ * allowed folder; one that is not is blocked and the whole call is refused. Call
+ * check() again before returning anything read from the page.
+ */
+export async function gotoAllowed<R>(page: any, url: string, options: Record<string, unknown>): Promise<{ response: R; check: () => void }> {
+  assertPageUrl(url);
+  var refusal: unknown;
+  var inspect = function (target: string): boolean {
+    try { assertFileUrl(target); return true; } catch (error) { refusal = refusal || error; return false; }
+  };
+  if (/^\s*file:/i.test(url) && typeof page.route === "function") {
+    page.on("request", function (request: any) { inspect(request.url()); });
+    await page.route(function (target: URL) { return target.protocol === "file:"; }, function (route: any) {
+      (inspect(route.request().url()) ? route.fallback() : route.abort()).catch(function () { /* page is closing */ });
+    });
+  }
+  var check = function (): void {
+    if (typeof page.url === "function") inspect(String(page.url()));
+    if (refusal) throw refusal;
+  };
+  var response: R;
+  try {
+    response = await page.goto(url, options);
+  } catch (error) {
+    check();
+    throw error;
+  }
+  check();
+  return { response: response, check: check };
 }

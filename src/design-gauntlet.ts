@@ -19,6 +19,7 @@
  * - Color-scheme trap: the scheme is emulated explicitly and reported.
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import { CaptureUnavailableError } from "./capture.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -592,7 +593,8 @@ export async function measureGauntletPage(
         };
       } catch { /* engine without shadow DOM: nothing to wrap */ }
     });
-    const mainResponse = await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
+    const navigation = await gotoAllowed<any>(page, url, { waitUntil: "load", timeout: timeoutMs });
+    const mainResponse = navigation.response;
 
     // A DECLARATIVE closed shadow root never calls Element.prototype.attachShadow
     // at all — the HTML parser runs the internal algorithm directly — so the
@@ -762,6 +764,7 @@ export async function measureGauntletPage(
       );
     }
 
+    navigation.check();
     return {
       url,
       viewport: viewport.width + "x" + viewport.height,

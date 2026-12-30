@@ -4,6 +4,7 @@
  * No new npm dependencies required.
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import { CaptureUnavailableError } from "./capture.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -170,7 +171,7 @@ export async function auditVideoPlaybackUrl(
     }
 
     const page = await browser.newPage();
-    await page.goto(url, { waitUntil: "load" });
+    const navigation = await gotoAllowed(page, url, { waitUntil: "load" });
 
     // Collect raw observation data from the page (plain serializable objects only)
     type RawVideoData = {
@@ -287,6 +288,7 @@ export async function auditVideoPlaybackUrl(
       };
     });
 
+    navigation.check();
     return auditVideoPlaybackSnapshot(observations, url);
   } finally {
     if (browser) {

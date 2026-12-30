@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { execFile } from "node:child_process";
-import { closeSync, openSync, readFileSync, readSync, readdirSync, existsSync, realpathSync } from "fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, existsSync, lstatSync, realpathSync } from "fs";
 import { join, dirname, relative, resolve } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { auditContainerWidth } from "./audit-container.js";
@@ -58,7 +58,7 @@ import { mapReferenceToTokens } from "./reference-tokens.js";
 
 // ── Path setup ──────────────────────────────────────────────────────
 
-import { MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, allowedFile, allowedPath, readAllowedFile, runWithTimeout } from "./safe-files.js";
+import { MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, PathRefused, allowedFile, allowedPath, readAllowedFile, runWithTimeout } from "./safe-files.js";
 
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var PKG_ROOT = join(__dirname, "..");
@@ -1889,9 +1889,12 @@ function numberedDocMaterial(repoRelative: string, content: string): string {
 // several releases and summed to 63 against a stated 64, so only the totals —
 // which the count-asserting suites actually enforce — are claimed here.
 // Traced to docs/remote-mcp-scope.md §2; asserted at build time.
+function readSource(path: string): string {
+  return readAllowedFile(path, MAX_SOURCE_BYTES).toString("utf8");
+}
+
 function readAllowedSourceConfig(projectDir: string) {
-  allowedFile(join(projectDir, ".raven", "design-system-source.json"), MAX_SOURCE_BYTES);
-  return readSourceConfig(projectDir);
+  return readSourceConfig(projectDir, readSource);
 }
 
 function resolveDesignSystemPath(projectDir?: string, designFilePath?: string): string {
@@ -3471,8 +3474,7 @@ server.tool(
   },
   async ({ path }) => {
     try {
-      allowedFile(path, MAX_SOURCE_BYTES);
-      var doc = readDesignMd(path);
+      var doc = readDesignMd(path, readSource);
       return {
         content: [{
           type: "text" as const,
@@ -3520,9 +3522,9 @@ server.tool(
       var designContent: string | null = design_md === undefined ? null : design_md;
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
-        if (existsSync(designPath)) {
-          allowedFile(designPath, MAX_SOURCE_BYTES);
-          var designDoc = readDesignMd(designPath);
+        // A dangling link is there but unreadable: refuse it, do not skip it.
+        if (existsSync(designPath) || isLink(designPath)) {
+          var designDoc = readDesignMd(designPath, readSource);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
       }
@@ -3551,9 +3553,9 @@ server.tool(
       var designContent: string | null = design_md === undefined ? null : design_md;
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
-        if (existsSync(designPath)) {
-          allowedFile(designPath, MAX_SOURCE_BYTES);
-          var designDoc = readDesignMd(designPath);
+        // A dangling link is there but unreadable: refuse it, do not skip it.
+        if (existsSync(designPath) || isLink(designPath)) {
+          var designDoc = readDesignMd(designPath, readSource);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
       }
@@ -3627,7 +3629,7 @@ server.tool(
   async ({ path, set, rename, remove }) => {
     try {
       allowedFile(path, MAX_SOURCE_BYTES);
-      var doc = updateDesignMd(path, { set: set as DesignMdUpdateSet | undefined, rename: rename, remove: remove });
+      var doc = updateDesignMd(path, { set: set as DesignMdUpdateSet | undefined, rename: rename, remove: remove }, readSource);
       return {
         content: [{
           type: "text" as const,
@@ -3854,6 +3856,10 @@ server.tool(
     }
   }
 );
+
+function isLink(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink(); } catch (_error) { return false; }
+}
 
 function readImage(path: string): Buffer {
   return readAllowedFile(path, MAX_IMAGE_BYTES);
@@ -4160,8 +4166,7 @@ server.tool(
       if (!source) throw new Error("Pass ref_id or captured — there is nothing to translate.");
       var vocabulary = tokens as FlattenedDesignToken[] | undefined;
       if (design_file_path) {
-        allowedFile(design_file_path, MAX_SOURCE_BYTES);
-        vocabulary = readDesignMd(design_file_path).tokens;
+        vocabulary = readDesignMd(design_file_path, readSource).tokens;
       }
       if (!vocabulary) throw new Error("Pass design_file_path or tokens — there is no token vocabulary to map onto.");
       var mapped = mapReferenceToTokens(source, vocabulary, { properties, thresholds });
@@ -4643,7 +4648,8 @@ server.tool(
           // and laundering one into a warning is how a real defect ships silently.
           // Everything else (browser unavailable, capacity busy, navigation failure)
           // degrades, per the reasoning below.
-          if (contrastError instanceof TypeError ||
+          if (contrastError instanceof PathRefused ||
+              contrastError instanceof TypeError ||
               contrastError instanceof ReferenceError ||
               contrastError instanceof RangeError) {
             throw contrastError;
@@ -4832,6 +4838,8 @@ server.tool(
       croppedCount + "/" + frameVerdicts.length + " frames cropped/distorted, " +
       movingCount + "/" + clipVerdicts.length + " clips with baked-in motion, " +
       slicedCount + "/" + edgeVerdicts.length + " frames edge-truncated";
+    var unanalysed = [...clipVerdicts, ...edgeVerdicts].filter(function (v) { return v.verdict === "inconclusive"; }).length;
+    if (unanalysed > 0) summary += "; " + unanalysed + " not analysed (inconclusive), so this is not a clean result";
 
     return {
       content: [{
@@ -4881,6 +4889,10 @@ server.tool(
     }
 
     var result = auditContract(contract_spec, files);
+    if (read_warnings.length > 0) {
+      result.verdict = "BLOCK";
+      result.block_reasons = result.block_reasons.concat(read_warnings.map(function(warning) { return "not checked: " + warning; }));
+    }
     return { content: [{ type: "text" as const, text: JSON.stringify({ tool: "audit_contract", ...result, read_warnings }, null, 2) }] };
   }
 );
@@ -9259,7 +9271,7 @@ server.tool(
   async function({ project_dir, design_file_path }) {
     try {
       var path = resolveDesignSystemPath(project_dir, design_file_path);
-      return { content: [{ type: "text" as const, text: JSON.stringify(inventoryFromDesignMd(path), null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(inventoryFromDesignMd(path, readSource), null, 2) }] };
     } catch (err) {
       return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };
     }
@@ -9279,7 +9291,7 @@ server.tool(
     try {
       var config = project_dir && !design_file_path ? readAllowedSourceConfig(project_dir) : null;
       var path = resolveDesignSystemPath(project_dir, design_file_path);
-      var report = diffDesignSystem(inventoryFromDesignMd(path), baseline || "raven-canonical", { platform: platform || (config ? config.platform : "web-pointer"), projectAliases: config && config.aliases ? config.aliases : undefined });
+      var report = diffDesignSystem(inventoryFromDesignMd(path, readSource), baseline || "raven-canonical", { platform: platform || (config ? config.platform : "web-pointer"), projectAliases: config && config.aliases ? config.aliases : undefined });
       return { content: [{ type: "text" as const, text: JSON.stringify(report, null, 2) }] };
     } catch (err) {
       return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };

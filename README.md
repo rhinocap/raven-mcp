@@ -35,6 +35,24 @@ Local stdio (npx / from source) is the **full product**: **115 tools**, includin
 claude mcp add raven -- npx -y raven-mcp
 ```
 
+### Which files Raven may open
+
+Local tools open files only inside the folder the server was started in. The home folder and `/` do not count, and Claude Desktop starts servers in `/`. Add other folders, such as a monorepo or a screenshots folder, with `RAVEN_ALLOWED_DIRS`: absolute paths to existing folders, separated by `:` (`;` on Windows), then restart the server.
+
+```json
+{
+  "mcpServers": {
+    "raven": {
+      "command": "npx",
+      "args": ["-y", "raven-mcp"],
+      "env": { "RAVEN_ALLOWED_DIRS": "/Users/you/work/mono:/Users/you/work/screenshots" }
+    }
+  }
+}
+```
+
+With the `.mcpb` extension, choose the folders under **Folders Raven may open** in the extension's settings. A local `file://` page follows the same rule, including every script, style, image and frame it loads from disk. After adding a folder, pass screenshot references to `bind_taste_surface` again so their traits are captured.
+
 Prefer **one** Raven entry. If both a local `raven` and a `claude.ai` / remote Raven are connected, the agent sees two overlapping toolsets — disable or rename one (e.g. `raven-local` vs `raven-cloud`) so it is obvious which product you are talking to.
 
 ### Manual config (Claude Desktop or team `.mcp.json`)

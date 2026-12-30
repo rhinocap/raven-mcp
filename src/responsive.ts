@@ -4,6 +4,7 @@
  * that are visible on desktop but hidden on mobile.
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import { CaptureUnavailableError } from "./capture.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -109,7 +110,7 @@ export async function captureResponsiveVisibility(
 
     const page = await browser.newPage();
     await page.setViewportSize({ width: bps[0], height: viewportHeight });
-    await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
+    const navigation = await gotoAllowed(page, url, { waitUntil: "load", timeout: timeoutMs });
 
     // ----- Step 1: collect candidate elements (at initial viewport) -----
     type CandidateMeta = {
@@ -308,6 +309,7 @@ export async function captureResponsiveVisibility(
       (r) => r.category === "likely-oversight"
     ).length;
 
+    navigation.check();
     return {
       url,
       breakpoints: bps,

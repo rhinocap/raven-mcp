@@ -70,6 +70,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+
+// Fixtures live in temp folders, outside the server's project folder.
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 process.env.RAVEN_NO_USAGE_LOG = '1';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

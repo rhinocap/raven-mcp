@@ -4,6 +4,7 @@
  * No new npm dependencies required.
  */
 
+import { gotoAllowed } from "./safe-files.js";
 import { CaptureUnavailableError } from "./capture.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -611,7 +612,7 @@ export async function auditContrastUrl(
         // emulateMedia is best-effort; contrast still measured under default scheme
       }
     }
-    await page.goto(url, {
+    const navigation = await gotoAllowed(page, url, {
       waitUntil: "load",
       timeout: opts?.timeoutMs ?? 30000,
     });
@@ -824,6 +825,7 @@ export async function auditContrastUrl(
     result.url = url;
     result.mode_note = "URL mode composites parseable CSS backgrounds through the DOM ancestor chain; cross-stacking-context siblings are reported indeterminate rather than pixel-sampled.";
     result.warnings.push(...warnings);
+    navigation.check();
     return result;
   } finally {
     if (browser) {
