@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 import { randomBytes, timingSafeEqual } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
-import { resolve } from "path";
+import { join, resolve } from "path";
 import { z } from "zod";
+import { allowedPath } from "./safe-files.js";
+import { tasteHome } from "./taste-store.js";
 
 // A small loopback server for motion playgrounds, separate from Raven Grab.
 // It serves a registered playground file with a send config block inserted,
@@ -121,8 +123,12 @@ function keyMatches(given: string | null, key: string): boolean {
 
 // Opens without following a symlink and without blocking on a named pipe,
 // then checks the open descriptor is a regular file within the size cap.
+function playgroundPath(path: string): string {
+  return allowedPath(path, [join(tasteHome(), "playgrounds")]);
+}
+
 async function readHtmlFile(htmlPath: string): Promise<string> {
-  var handle = await fsp.open(htmlPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  var handle = await fsp.open(playgroundPath(htmlPath), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   try {
     var stats = await handle.stat();
     if (!stats.isFile()) throw new Error("Not a regular file: " + htmlPath);
@@ -323,6 +329,7 @@ export async function registerPlayground(htmlPath: string, opts?: { owner?: stri
   if (typeof htmlPath !== "string" || htmlPath.trim() === "") throw new Error("html_path is required");
   var full = resolve(htmlPath);
   if (!/\.html$/i.test(full)) throw new Error("html_path must end in .html: " + full);
+  playgroundPath(full);
   var stats;
   try {
     stats = await fsp.lstat(full);

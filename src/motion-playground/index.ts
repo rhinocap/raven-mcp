@@ -14,14 +14,16 @@
 // writes. Raven runs Motion Lab's own validator and text outliner on it (the
 // synced copies in src/data/motion/timeline/) and fills timeline-template.html,
 // Raven's fork of the timeline playground.
+import { homedir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getTasteProfile, resolveSurfaceBinding } from "../taste.js";
 import { tasteHome, type TasteStore } from "../taste-store.js";
 import { applyTasteNotes } from "./taste-map.js";
 import { near, validateMotionSchema, type MotionParam, type MotionSchema } from "./validate.js";
+import { allowedFile, expandHome, makeAllowedDir, replaceAllowedFile } from "../safe-files.js";
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MOTION_DIR = join(PKG_ROOT, "src", "data", "motion");
@@ -349,6 +351,18 @@ export async function createMotionPlayground(input: MotionPlaygroundInput): Prom
   return writePlayground(input, built, hasTimeline ? { timeline_id: built.idPrefix } : { motif: built.idPrefix as MotionMotif });
 }
 
+// The outliner opens each font by path, so the folder is checked before it runs.
+function checkFontPaths(doc: TimelineDoc): void {
+  const own = [join(tasteHome(), "fonts"), "/System/Library/Fonts", "/Library/Fonts", join(homedir(), "Library", "Fonts"),
+    "/usr/share/fonts", "/usr/local/share/fonts", join(homedir(), ".fonts"), join(homedir(), ".local", "share", "fonts"),
+    ...(process.platform === "win32" ? [join(process.env.WINDIR || "C:\\Windows", "Fonts")] : [])];
+  for (const font of Object.values((doc.fonts || {}) as Record<string, { path?: unknown }>)) {
+    const path = font && typeof font.path === "string" ? expandHome(font.path) : "";
+    // A relative path is the validator's error to report; it opens nothing.
+    if (isAbsolute(path)) allowedFile(path, Number.MAX_SAFE_INTEGER, own);
+  }
+}
+
 async function buildTimeline(input: MotionPlaygroundInput): Promise<Built> {
   if (input.overrides !== undefined) throw new Error("overrides apply to built-in motifs. For a timeline, set labels, defaults and ranges in the timeline document itself.");
   const doc = readTimeline(input.timeline);
@@ -370,6 +384,7 @@ async function buildTimeline(input: MotionPlaygroundInput): Promise<Built> {
       ? "Taste notes set defaults on built-in motifs only, so this timeline keeps its own defaults. Copy for Raven records against this profile and project."
       : `No surface binding for project '${projectArg}' on profile '${profile.name}'. Copy for Raven still records against this profile and project.`);
   }
+  checkFontPaths(doc);
   const { checkTimeline } = await loadTimelineValidator();
   const check = checkTimeline(doc, { fragmentHtml });
   if (check.errs.length) throw new Error("The timeline breaks the Motion Lab contract:\n- " + check.errs.join("\n- "));
@@ -455,25 +470,9 @@ function writePlayground(input: MotionPlaygroundInput, built: Built, source: { m
     if (!/\.html$/i.test(input.output_path)) throw new Error("output_path must end in .html");
     htmlPath = resolve(input.output_path);
     playgroundId = basename(htmlPath).replace(/\.html$/i, "");
-    mkdirSync(dirname(htmlPath), { recursive: true });
-    // Replace only a regular file, never through a link: write a new file beside it, then rename over it.
-    let existing: ReturnType<typeof lstatSync> | undefined;
-    try { existing = lstatSync(htmlPath); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-    if (existing && !existing.isFile()) {
-      throw new Error("output_path " + htmlPath + " is " + (existing.isSymbolicLink() ? "a symbolic link" : "not a regular file") + "; give a path to a new or existing .html file");
-    }
-    const tmp = join(dirname(htmlPath), "." + basename(htmlPath) + "." + randomBytes(4).toString("hex") + ".tmp");
-    // wx: an existing file at tmp is never ours, so a failure there leaves it alone; past that point it is ours to remove.
-    let created = false;
-    try {
-      const fd = openSync(tmp, "wx");
-      created = true;
-      try { writeFileSync(fd, html, "utf8"); } finally { closeSync(fd); }
-      renameSync(tmp, htmlPath);
-    } catch (e) {
-      if (created) { try { unlinkSync(tmp); } catch { /* already gone */ } }
-      throw e;
-    }
+    const own = [join(homedir(), ".raven"), tasteHome()];
+    makeAllowedDir(dirname(htmlPath), own);
+    replaceAllowedFile(htmlPath, html, own);
   } else {
     // A generated name must never replace an earlier playground: create exclusively and draw a new id on a collision.
     const dir = join(tasteHome(), "playgrounds");

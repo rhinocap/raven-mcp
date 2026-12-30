@@ -95,6 +95,30 @@ export function shadowEval(page, fn, arg) {
   }, { body: fn.toString(), value: arg });
 }
 
+// Clicks the first match inside the overlay once it has stopped moving: the same
+// box over three samples, and on top at its own centre. One click, no retry.
+export async function clickWhenStill(page, selector) {
+  let last = '';
+  let same = 0;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const at = await shadowEval(page, (root, sel) => {
+      const button = root.querySelector(sel);
+      if (!button) return null;
+      button.scrollIntoView({ block: 'center' });
+      const r = button.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const hit = root.elementFromPoint(x, y);
+      return { x, y, box: [r.left, r.top, r.width, r.height].join(), onTop: hit === button || button.contains(hit) };
+    }, selector);
+    same = at && at.onTop && at.box === last ? same + 1 : 0;
+    if (same >= 2) return page.mouse.click(at.x, at.y);
+    last = at ? at.box : '';
+    await page.waitForTimeout(100);
+  }
+  throw new Error('never stopped moving: ' + selector);
+}
+
 export async function selectElement(page, selector) {
   const at = await page.evaluate((sel) => {
     const rect = document.querySelector(sel).getBoundingClientRect();

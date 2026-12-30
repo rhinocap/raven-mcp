@@ -17,6 +17,8 @@ import { mkdtemp, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const ms = await import('../dist/motion-session.js');
 const { buildServer } = await import('../dist/index.js');
 const { FsTasteStore } = await import('../dist/taste-store.js');

@@ -264,6 +264,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PNG } from 'pngjs';
+import { clickWhenStill } from './grab-panels-harness.mjs';
 
 process.env.RAVEN_NO_USAGE_LOG = '1';
 
@@ -1254,19 +1255,10 @@ async function removeFirstDraftRow(page) {
     }, null, { timeout: 3000 });
     await page.waitForTimeout(350);
   }
-  const found = await shadowEval(page, (root) => {
-    const buttons = root.querySelectorAll('[data-remove-change^="draft-"]');
-    if (!buttons.length) return { count: 0, point: null };
-    buttons[0].scrollIntoView({ block: 'center' });
-    const rect = buttons[0].getBoundingClientRect();
-    return {
-      count: buttons.length,
-      point: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-    };
-  });
-  if (found.point) await page.mouse.click(found.point.x, found.point.y);
+  const count = await shadowEval(page, (root) => root.querySelectorAll('[data-remove-change^="draft-"]').length);
+  if (count) await clickWhenStill(page, '[data-remove-change^="draft-"]');
   await page.waitForTimeout(60);
-  return found.count;
+  return count;
 }
 
 // Sol round-4 P2. The notice ASSERTS that work is in the queue, and it was written

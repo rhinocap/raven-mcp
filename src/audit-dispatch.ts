@@ -401,9 +401,9 @@ export async function dispatchAudit(input: AuditInput, options: AuditDispatchOpt
         : ran.length > 0 ? "No failures found in the audits that ran" : "No applicable audits ran";
   // No grade for a target that was not read: an A or B would claim a check.
   var grade = reportGrade(failures, warnings, nativeGrades);
-  if (unread && failures === 0) {
+  if ((unread || ran.length === 0) && failures === 0) {
     grade = "N/A";
-    next = "Not graded: an input could not be read. See skipped and findings.";
+    next = unread ? "Not graded: an input could not be read. See skipped and findings." : "Not graded: no audit ran. See skipped.";
   }
 
   return {

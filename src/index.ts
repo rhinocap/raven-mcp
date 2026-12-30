@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { execFile } from "node:child_process";
-import { closeSync, openSync, readFileSync, readSync, readdirSync, existsSync, lstatSync, realpathSync } from "fs";
+import { readFileSync, readdirSync, existsSync, realpathSync } from "fs";
 import { join, dirname, relative, resolve } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { auditContainerWidth } from "./audit-container.js";
@@ -58,7 +58,7 @@ import { mapReferenceToTokens } from "./reference-tokens.js";
 
 // ── Path setup ──────────────────────────────────────────────────────
 
-import { MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, PathRefused, allowedFile, allowedPath, readAllowedFile, runWithTimeout } from "./safe-files.js";
+import { MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, PathRefused, gitWorktreePointsBack, allowedEntry, allowedExists, allowedFile, allowedPath, listAllowedDir, makeAllowedDir, readAllowedFile, readAllowedPrefix, runWithTimeout, statAllowed, writeAllowedFile } from "./safe-files.js";
 
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var PKG_ROOT = join(__dirname, "..");
@@ -1703,7 +1703,7 @@ function decisionImportFiles(repo: string, globs: string[]): string[] {
   var matchers = globs.map(importGlobRegex);
   var matches: string[] = [];
   function walk(directory: string): void {
-    var entries = readdirSync(directory, { withFileTypes: true });
+    var entries = listAllowedDir(directory);
     for (var entry of entries) {
       if (entry.name === ".git" || entry.name === "node_modules") continue;
       var absolute = join(directory, entry.name);
@@ -1722,24 +1722,16 @@ function decisionImportFiles(repo: string, globs: string[]): string[] {
 }
 
 function readDecisionImportDoc(repo: string, repoRelative: string): ImportDocResult {
-  var absolute = join(repo, repoRelative);
-  var fileSize: number;
+  var read: { bytes: Buffer; size: number };
   try {
-    fileSize = statSync(absolute).size;
+    read = readAllowedPrefix(join(repo, repoRelative), 100 * 1024);
   } catch (error) {
-    return { content: null, reason: "could not stat document: " + (error as Error).message, truncated: false };
+    return { content: null, reason: "could not read document: " + (error as Error).message, truncated: false };
   }
-  var size = Math.min(fileSize, 100 * 1024);
-  var file: number;
+  var fileSize = read.size;
+  var size = read.bytes.length;
   try {
-    file = openSync(absolute, "r");
-  } catch (error) {
-    return { content: null, reason: "could not open document: " + (error as Error).message, truncated: false };
-  }
-  try {
-    var buffer = Buffer.alloc(size);
-    var bytesRead = readSync(file, buffer, 0, size, 0);
-    var content = buffer.subarray(0, bytesRead);
+    var content = read.bytes;
     if (content.indexOf(0) !== -1) return { content: null, reason: "binary document contains NUL bytes", truncated: fileSize > size };
     var maxTrim = fileSize > size ? Math.min(3, content.length) : 0;
     for (var trim = 0; trim <= maxTrim; trim += 1) {
@@ -1756,17 +1748,58 @@ function readDecisionImportDoc(repo: string, repoRelative: string): ImportDocRes
     return { content: null, reason: "document is not valid UTF-8", truncated: fileSize > size };
   } catch (error) {
     return { content: null, reason: "could not read document: " + (error as Error).message, truncated: fileSize > size };
-  } finally {
-    closeSync(file);
   }
 }
 
-function execGitImport(repo: string, args: string[]): Promise<{ error: Error | null; stdout: string }> {
+// The git directory for repo, found and checked here so that git does no search of
+// its own: it may not climb above the allowed folders or be led out of them.
+function allowedGitDir(repo: string): string {
+  var directory = repo;
+  for (;;) {
+    var dotGit = join(directory, ".git");
+    if (allowedEntry(dotGit)) return checkGitDir(dotGit);
+    if (allowedEntry(join(directory, "HEAD")) && allowedEntry(join(directory, "objects"))) return checkGitDir(directory);
+    var parent = dirname(directory);
+    if (parent === directory) throw new Error("no git repository here");
+    try { allowedPath(parent); } catch (_error) { throw new Error("no git repository inside the allowed folders"); }
+    directory = parent;
+  }
+}
+
+function checkGitDir(dotGit: string): string {
+  var gitDir = allowedPath(dotGit);
+  var linkedWorktree = false;
+  if (statAllowed(gitDir).isFile()) {
+    var pointer = /^gitdir: (.+)/.exec(readAllowedFile(gitDir, 4096).toString("utf8"));
+    if (!pointer) throw new Error(dotGit + " is not a git pointer file");
+    var target = resolve(dirname(gitDir), pointer[1].trim());
+    // A linked worktree keeps its git directory in the main repository. It is
+    // accepted only when that directory points back to this very file.
+    linkedWorktree = gitWorktreePointsBack(target, gitDir);
+    gitDir = linkedWorktree ? target : allowedPath(target);
+  }
+  if (!linkedWorktree) {
+    // Both of these send git to another directory.
+    for (var name of ["commondir", join("objects", "info", "alternates")]) {
+      var redirect = join(gitDir, name);
+      if (!allowedEntry(redirect)) continue;
+      var base = name === "commondir" ? gitDir : join(gitDir, "objects");
+      for (var line of readAllowedFile(redirect, 4096).toString("utf8").split("\n")) {
+        if (line.trim()) allowedPath(resolve(base, line.trim()));
+      }
+    }
+  }
+  return gitDir;
+}
+
+function execGitImport(gitDir: string, args: string[]): Promise<{ error: Error | null; stdout: string }> {
+  var env = { ...process.env };
+  for (var name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[name];
   return new Promise(function(resolveResult) {
     execFile(
       "git",
-      ["-C", repo].concat(args),
-      { timeout: 10000, maxBuffer: 10 * 1024 * 1024, encoding: "utf8" },
+      ["--git-dir=" + gitDir].concat(args),
+      { timeout: 10000, maxBuffer: 10 * 1024 * 1024, encoding: "utf8", env: env },
       function(error, stdout) {
         resolveResult({ error: error, stdout: stdout || "" });
       }
@@ -1774,7 +1807,13 @@ function execGitImport(repo: string, args: string[]): Promise<{ error: Error | n
   });
 }
 
-async function gitDecisionImportItems(repo: string, maxCommits: number): Promise<ImportGitResult> {
+async function gitDecisionImportItems(repoPath: string, maxCommits: number): Promise<ImportGitResult> {
+  var repo: string;
+  try {
+    repo = allowedGitDir(repoPath);
+  } catch (error) {
+    return { items: [], note: "Git history unavailable; continuing with decision documents only (" + (error as Error).message + ").", malformed: 0 };
+  }
   var revList = await execGitImport(repo, ["rev-list", "--max-count=" + maxCommits, "HEAD"]);
   if (revList.error !== null) {
     return { items: [], note: "Git history unavailable; continuing with decision documents only (" + revList.error.message + ").", malformed: 0 };
@@ -3522,8 +3561,7 @@ server.tool(
       var designContent: string | null = design_md === undefined ? null : design_md;
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
-        // A dangling link is there but unreadable: refuse it, do not skip it.
-        if (existsSync(designPath) || isLink(designPath)) {
+        if (hasDesignFile(project, designPath)) {
           var designDoc = readDesignMd(designPath, readSource);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
@@ -3553,8 +3591,7 @@ server.tool(
       var designContent: string | null = design_md === undefined ? null : design_md;
       if (design_md === undefined && project !== undefined) {
         var designPath = /(?:^|[\\/])DESIGN\.md$/i.test(project) ? project : join(project, "DESIGN.md");
-        // A dangling link is there but unreadable: refuse it, do not skip it.
-        if (existsSync(designPath) || isLink(designPath)) {
+        if (hasDesignFile(project, designPath)) {
           var designDoc = readDesignMd(designPath, readSource);
           designContent = serializeDesignMd({ frontmatter: designDoc.frontmatter, body: designDoc.body });
         }
@@ -3577,8 +3614,7 @@ server.tool(
   },
   async ({ path, from }) => {
     try {
-      allowedPath(path);
-      var doc = await initDesignMd(path, from);
+      var doc = await initDesignMd(path, from, designIo);
       return {
         content: [{
           type: "text" as const,
@@ -3628,8 +3664,7 @@ server.tool(
   },
   async ({ path, set, rename, remove }) => {
     try {
-      allowedFile(path, MAX_SOURCE_BYTES);
-      var doc = updateDesignMd(path, { set: set as DesignMdUpdateSet | undefined, rename: rename, remove: remove }, readSource);
+      var doc = updateDesignMd(path, { set: set as DesignMdUpdateSet | undefined, rename: rename, remove: remove }, readSource, designIo);
       return {
         content: [{
           type: "text" as const,
@@ -3672,9 +3707,11 @@ server.tool(
       if ((motionProfile === "") !== (motionProject === "")) throw new Error("profile and project go together: pass both or neither");
       if (motionProject && !/^[a-z0-9][a-z0-9-_.]{0,63}$/i.test(motionProject)) throw new Error("project must match /^[a-z0-9][a-z0-9-_.]{0,63}$/i");
       if (motionProfile) await getTasteProfile(tasteStore, motionProfile);
-      if (path) allowedFile(path, MAX_SOURCE_BYTES);
+      // Refuses with the folder message; the session pins the checked file.
+      var checked = path ? allowedFile(path, MAX_SOURCE_BYTES) : path;
       var session = await startGrabSession(path, port, proxy_target, role, {
-        motion: { store: tasteStore, ...(motionProfile ? { profile: motionProfile, project: motionProject } : {}) }
+        motion: { store: tasteStore, ...(motionProfile ? { profile: motionProfile, project: motionProject } : {}) },
+        checkedFile: checked
       });
       var payload: Record<string, unknown> = { ...session };
       var protocol = "Tell the user in ONE line that sends and component requests from the overlay arrive in this agent session and are held until Apply commits the batch; for teams, briefly mention GitHub routing with COMPONENT_REQUEST_GITHUB_REPO and optional COMPONENT_REQUEST_GITHUB_TOKEN.";
@@ -3857,9 +3894,23 @@ server.tool(
   }
 );
 
-function isLink(path: string): boolean {
-  try { return lstatSync(path).isSymbolicLink(); } catch (_error) { return false; }
+// `project` is a folder or only a name used to match decisions. A name that does
+// not lead into an allowed folder is not looked up; a path there is refused. A
+// dangling link counts as there, so that it is refused and not skipped.
+function hasDesignFile(project: string, designPath: string): boolean {
+  try {
+    return allowedEntry(designPath);
+  } catch (error) {
+    if (error instanceof PathRefused && !/[\\/]/.test(project)) return false;
+    throw error;
+  }
 }
+
+const designIo = {
+  exists: function(path: string) { return allowedExists(path); },
+  mkdir: function(path: string) { return makeAllowedDir(path); },
+  write: function(path: string, data: string) { writeAllowedFile(path, data); }
+};
 
 function readImage(path: string): Buffer {
   return readAllowedFile(path, MAX_IMAGE_BYTES);
@@ -7515,8 +7566,14 @@ server.tool(
   async function (params: any) {
     var isUrl = /^https?:\/\//i.test(params.uri);
     var warnings: string[] = [];
-    if (!isUrl && !fsExists(params.uri)) {
-      warnings.push("Local path does not exist on this machine right now; record saved as a reference only.");
+    if (!isUrl) {
+      try {
+        if (!allowedExists(params.uri)) warnings.push("Local path does not exist on this machine right now; record saved as a reference only.");
+      } catch (error) {
+        if (!(error instanceof PathRefused)) throw error;
+        // The same answer whether or not it exists.
+        warnings.push("Local path is outside the allowed folders and was not checked; record saved as a reference only.");
+      }
     }
     var record = writeCreativeRecord("assets", {
       id: makeRecordId("asset", params.name || params.type),
@@ -8444,11 +8501,11 @@ server.tool(
       allowedPath(repo_path);
       if (doc_globs.some(function(glob) { return glob.length > 200; })) throw new Error("each doc_globs pattern may be at most 200 characters");
     } catch (error) {
-      return { content: [{ type: "text" as const, text: "repo_path " + (error as Error).message }], isError: true };
+      return { content: [{ type: "text" as const, text: (error as Error).message }], isError: true };
     }
     var directoryExists = false;
     try {
-      directoryExists = existsSync(repo) && statSync(repo).isDirectory();
+      directoryExists = allowedExists(repo) && statAllowed(repo).isDirectory();
     } catch (_error) {
       directoryExists = false;
     }
@@ -8463,7 +8520,7 @@ server.tool(
     if (gitResult.items.length > 0) {
       var newestHash = gitResult.items[0].ref;
       var oldestHash = gitResult.items[gitResult.items.length - 1].ref;
-      var oldestParent = await execGitImport(repo, ["rev-parse", "--verify", oldestHash + "^"]);
+      var oldestParent = await execGitImport(allowedGitDir(repo), ["rev-parse", "--verify", oldestHash + "^"]);
       // A root commit has no inclusive two-dot form. In that case the newest
       // revision alone lets git rev-list cover the full root-inclusive window.
       var gitRange = oldestParent.error === null ? oldestHash + "^.." + newestHash : newestHash;
@@ -9252,8 +9309,10 @@ server.tool(
   },
   async function({ project_dir, source_kind, design_file_path, platform, aliases }) {
     try {
-      allowedPath(join(project_dir, ".raven", "design-system-source.json"));
-      var config = configureSource(project_dir, { source: { kind: source_kind, path: design_file_path || "DESIGN.md" }, platform: platform || "web-pointer", aliases: aliases });
+      var config = configureSource(project_dir, { source: { kind: source_kind, path: design_file_path || "DESIGN.md" }, platform: platform || "web-pointer", aliases: aliases }, function(path, data) {
+        makeAllowedDir(dirname(path));
+        writeAllowedFile(path, data);
+      });
       return { content: [{ type: "text" as const, text: JSON.stringify(config, null, 2) }] };
     } catch (err) {
       return { content: [{ type: "text" as const, text: (err as Error).message }], isError: true };

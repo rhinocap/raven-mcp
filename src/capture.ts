@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { assertPageUrl, gotoAllowed } from "./safe-files.js";
+import { MAX_SOURCE_BYTES, assertPageUrl, gotoAllowed, readAllowedFile } from "./safe-files.js";
 import type { ImageEdgeSample } from "./asset-integrity.js";
 import { launchAuditChromium } from "./browser-launch.js";
 
@@ -1337,8 +1336,10 @@ function captureFileUrlWithoutBrowser(
 
   let html = "";
   try {
-    html = readFileSync(fileURLToPath(url), "utf-8");
+    html = readAllowedFile(fileURLToPath(url), MAX_SOURCE_BYTES).toString("utf8");
   } catch (error) {
+    // A refusal of ours (not a file, too large, outside the folder) has no system code; say it.
+    if (!(error as NodeJS.ErrnoException).code) throw error;
     warnings.push("Failed to read file URL for browserless capture: " + errorMessage(error));
     return null;
   }
@@ -2329,6 +2330,7 @@ export async function verifyFindings(
   }
 
   const viewport = opts && opts.viewport ? opts.viewport : { w: 1280, h: 800 };
+  let navigation: { check: () => void } | undefined;
   let browser: BrowserLike | null = null;
 
   try {
@@ -2352,7 +2354,7 @@ export async function verifyFindings(
     }
 
     if (target.url) {
-      await gotoAllowed(page, target.url, { waitUntil: "load" });
+      navigation = await gotoAllowed(page, target.url, { waitUntil: "load" });
     } else if (target.html) {
       await page.setContent(target.html, { waitUntil: "load" });
     }
@@ -2367,6 +2369,7 @@ export async function verifyFindings(
         verdict.warnings = verificationWarnings.slice();
       }
     }
+    if (navigation) navigation.check();
     return verdicts;
   } finally {
     if (browser !== null) {
@@ -2414,7 +2417,7 @@ function staticHtmlForTarget(target: VerifyTarget): string | null {
 
   try {
     assertPageUrl(target.url);
-    return readFileSync(fileURLToPath(target.url), "utf-8");
+    return readAllowedFile(fileURLToPath(target.url), MAX_SOURCE_BYTES).toString("utf8");
   } catch {
     return null;
   }

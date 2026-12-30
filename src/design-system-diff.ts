@@ -26,15 +26,14 @@ export function listBaselineComponents(id: string): any {
   return { id: baseline.id, label: baseline.label, provenance: baseline.provenance, components: baseline.components };
 }
 
-export function configureSource(projectDir: string, config: any): SourceConfig {
+export function configureSource(projectDir: string, config: any, write: (path: string, data: string) => void = function(path, data) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data, "utf8"); }): SourceConfig {
   var kind = config && config.source ? config.source.kind : undefined;
   if (kind !== "design-file") throw new Error(String(kind) + " not yet supported; only design-file is supported in MVP");
   var platform = validatePlatform(config.platform || "web-pointer");
   var stored: SourceConfig = { version: 1, source: { kind: "design-file", path: config.source.path || "DESIGN.md" }, platform: platform };
   if (config.aliases !== undefined) stored.aliases = config.aliases;
   var path = join(resolve(projectDir), ".raven", "design-system-source.json");
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(stored, null, 2) + "\n", "utf8");
+  write(path, JSON.stringify(stored, null, 2) + "\n");
   return stored;
 }
 

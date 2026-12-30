@@ -21,6 +21,8 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(__dirname, 'fixtures', 'motion');
 const FONT = path.join(FIX, 'composite.ttf');

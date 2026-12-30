@@ -1,9 +1,12 @@
-// What the local tools may open, and how long caller-supplied patterns may run.
+// The only module that reads, writes or probes a path taken from tool input.
 //
-// The project folder is the server's working directory. "/" and the home folder
-// do not count (desktop apps start MCP servers there, which would allow every
-// file). RAVEN_ALLOWED_DIRS adds folders, separated like PATH.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+// Allowed: the server's working directory (not "/" or the home folder, where
+// desktop apps start MCP servers) and the folders named in RAVEN_ALLOWED_DIRS,
+// absolute or starting with ~/, separated like PATH. Some calls add Raven's own
+// folders. Hard links are not detected.
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep, win32 } from "node:path";
@@ -13,8 +16,9 @@ export const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const PATTERN_TIMEOUT_MS = 250;
 
+// The native call returns the case and Unicode form that are on disk (macOS).
 function realOrNull(path: string): string | null {
-  try { return realpathSync(path); } catch (_error) { return null; }
+  try { return realpathSync.native(path); } catch (_error) { return null; }
 }
 
 export class PathRefused extends Error {}
@@ -23,18 +27,24 @@ export class PathRefused extends Error {}
 // (Claude Desktop can only pass a list of folders as arguments).
 function configuredDirs(): string[] {
   var flag = process.argv.indexOf("--allowed-dirs");
-  return (process.env.RAVEN_ALLOWED_DIRS || "").split(delimiter)
-    .concat(flag === -1 ? [] : process.argv.slice(flag + 1))
+  var listed: string[] = [];
+  for (var i = flag + 1; flag !== -1 && i < process.argv.length && !process.argv[i].startsWith("-"); i += 1) listed.push(process.argv[i]);
+  return (process.env.RAVEN_ALLOWED_DIRS || "").split(delimiter).concat(listed)
     // "${...}" is an extension setting that was left empty.
     .filter(function (entry) { return entry !== "" && !entry.startsWith("${"); });
 }
 
-function expandHome(entry: string): string {
-  return entry.startsWith("~/") ? join(homedir(), entry.slice(2)) : entry;
+export function expandHome(entry: string): string {
+  return entry === "~" || entry.startsWith("~/") ? join(homedir(), entry.slice(2)) : entry;
 }
 
-function isFolder(path: string): boolean {
-  try { return statSync(path).isDirectory(); } catch (_error) { return false; }
+/** The folder a setting entry opens, or null when the entry is ignored. */
+function settingRoot(entry: string): string | null {
+  var expanded = expandHome(entry);
+  if (!isAbsolute(expanded)) return null;
+  var real = realOrNull(expanded);
+  if (!real || real === parse(real).root || real === realOrNull(homedir())) return null;
+  try { return statSync(real).isDirectory() ? real : null; } catch (_error) { return null; }
 }
 
 function allowedRoots(): string[] {
@@ -42,27 +52,23 @@ function allowedRoots(): string[] {
   var cwd = realOrNull(process.cwd());
   if (cwd && cwd !== parse(cwd).root && cwd !== realOrNull(homedir())) roots.push(cwd);
   for (var entry of configuredDirs()) {
-    var real = realOrNull(expandHome(entry));
-    if (real && isFolder(real)) roots.push(real);
+    var root = settingRoot(entry);
+    if (root) roots.push(root);
   }
   return roots;
 }
 
-function refused(input: string): Error {
+function refused(input: string): PathRefused {
   var roots = allowedRoots();
-  var ignored = configuredDirs().filter(function (entry) { return !isFolder(expandHome(entry)); });
+  var ignored = configuredDirs().filter(function (entry) { return settingRoot(entry) === null; });
   return new PathRefused(input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") +
-    "). To allow it, add its folder to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server." +
-    (ignored.length ? " Ignored in RAVEN_ALLOWED_DIRS because no such folder exists: " + ignored.join(", ") + "." : ""));
+    "). To allow it, add " + dirname(resolve(expandHome(input))) + " to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server, " +
+    "or to \"Folders Raven may open\" in the Claude Desktop extension settings." +
+    (ignored.length ? " Ignored in RAVEN_ALLOWED_DIRS (it takes existing folders, as absolute paths or ~/, other than / and the home folder): " + ignored.join(", ") + "." : ""));
 }
 
-/**
- * The link-resolved form of a path inside an allowed folder; throws otherwise.
- * The target itself may not exist yet.
- */
-export function allowedPath(input: string): string {
-  // A drive or UNC path means nothing on this system.
-  if (process.platform !== "win32" && !isAbsolute(input) && win32.isAbsolute(input)) throw refused(input);
+// Link-resolved form of a path whose end may not exist; null for a dangling link.
+function realTarget(input: string): string | null {
   var existing = resolve(input);
   var missing: string[] = [];
   var real: string | null;
@@ -70,22 +76,33 @@ export function allowedPath(input: string): string {
     var link = false;
     try { link = lstatSync(existing).isSymbolicLink(); } catch (_error) { /* does not exist */ }
     // A dangling link would be followed by a later write.
-    if (link || dirname(existing) === existing) throw refused(input);
+    if (link || dirname(existing) === existing) return null;
     missing.unshift(basename(existing));
     existing = dirname(existing);
   }
-  var target = join(real, ...missing);
-  var inside = allowedRoots().some(function (root) {
-    var rel = relative(root, target);
+  return join(real, ...missing);
+}
+
+/**
+ * The link-resolved form of a path inside an allowed folder (or one of `extra`,
+ * folders that are Raven's own); throws otherwise. The target may not exist yet.
+ */
+export function allowedPath(input: string, extra: string[] = []): string {
+  // A drive or UNC path means nothing on this system.
+  if (process.platform !== "win32" && !isAbsolute(input) && win32.isAbsolute(input)) throw refused(input);
+  var target = realTarget(input);
+  var roots = allowedRoots().concat(extra.map(function (dir) { return realTarget(dir); }).filter(function (dir): dir is string { return dir !== null; }));
+  var inside = target !== null && roots.some(function (root) {
+    var rel = relative(root, target as string);
     return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
   });
   if (!inside) throw refused(input);
-  return target;
+  return target as string;
 }
 
 /** allowedPath, and if something is there it must be a regular file within the limit. */
-export function allowedFile(input: string, maxBytes: number): string {
-  var target = allowedPath(input);
+export function allowedFile(input: string, maxBytes: number, extra?: string[]): string {
+  var target = allowedPath(input, extra);
   var stat;
   try { stat = statSync(target); } catch (_error) { return target; }
   checkFile(input, stat, maxBytes);
@@ -97,20 +114,109 @@ function checkFile(input: string, stat: { isFile(): boolean; size: number }, max
   if (stat.size > maxBytes) throw new Error(input + " is larger than " + maxBytes / (1024 * 1024) + " MB");
 }
 
-export function readAllowedFile(input: string, maxBytes: number): Buffer {
-  var fd = openSync(allowedPath(input), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  try {
-    var stat = fstatSync(fd);
+var NO_FOLLOW = constants.O_NOFOLLOW || 0;
+var NO_BLOCK = constants.O_NONBLOCK || 0;
+
+function withFile<T>(target: string, flags: number, use: (fd: number, stat: Stats) => T): T {
+  var fd = openSync(target, flags | NO_FOLLOW | NO_BLOCK);
+  try { return use(fd, fstatSync(fd)); } finally { closeSync(fd); }
+}
+
+function readBytes(fd: number, length: number): Buffer {
+  // Bounded read: a file that grows after the stat cannot pass the limit.
+  var buffer = Buffer.alloc(length);
+  var done = 0;
+  var count = 0;
+  while (done < buffer.length && (count = readSync(fd, buffer, done, buffer.length - done, null)) > 0) done += count;
+  return buffer.subarray(0, done);
+}
+
+export function readAllowedFile(input: string, maxBytes: number, extra?: string[]): Buffer {
+  return withFile(allowedPath(input, extra), constants.O_RDONLY, function (fd, stat) {
     checkFile(input, stat, maxBytes);
-    // Bounded read: a file that grows after the stat cannot pass the limit.
-    var buffer = Buffer.alloc(stat.size);
-    var length = 0;
-    var count = 0;
-    while (length < buffer.length && (count = readSync(fd, buffer, length, buffer.length - length, null)) > 0) length += count;
-    return buffer.subarray(0, length);
-  } finally {
-    closeSync(fd);
+    return readBytes(fd, stat.size);
+  });
+}
+
+/** The first maxBytes of a regular file, and its full size. */
+export function readAllowedPrefix(input: string, maxBytes: number): { bytes: Buffer; size: number } {
+  return withFile(allowedPath(input), constants.O_RDONLY, function (fd, stat) {
+    checkFile(input, stat, Number.MAX_SAFE_INTEGER);
+    return { bytes: readBytes(fd, Math.min(stat.size, maxBytes)), size: stat.size };
+  });
+}
+
+function writeChecked(input: string, target: string, data: string | Uint8Array): void {
+  withFile(target, constants.O_WRONLY | constants.O_CREAT, function (fd, stat) {
+    checkFile(input, stat, Number.MAX_SAFE_INTEGER);
+    ftruncateSync(fd, 0);
+    writeFileSync(fd, data);
+  });
+}
+
+export function writeAllowedFile(input: string, data: string | Uint8Array, extra?: string[]): void {
+  writeChecked(input, allowedPath(input, extra), data);
+}
+
+/** Writes beside the target and renames over it; the target may not be a link. */
+export function replaceAllowedFile(input: string, data: string, extra?: string[]): void {
+  var parent = allowedPath(dirname(resolve(input)), extra);
+  var target = join(parent, basename(input));
+  var existing: Stats | undefined;
+  try { existing = lstatSync(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (existing && !existing.isFile()) {
+    throw new Error("output_path " + resolve(input) + " is " + (existing.isSymbolicLink() ? "a symbolic link" : "not a regular file") + "; give a path to a new or existing .html file");
   }
+  var temporary = join(parent, "." + basename(input) + "." + randomBytes(4).toString("hex") + ".tmp");
+  // wx: a file already at that name is not ours, so a failure there leaves it alone.
+  var fd = openSync(temporary, "wx");
+  try {
+    try { writeFileSync(fd, data, "utf8"); } finally { closeSync(fd); }
+    renameSync(temporary, target);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch (_error) { /* already gone */ }
+    throw error;
+  }
+}
+
+export function makeAllowedDir(input: string, extra?: string[]): string {
+  var target = allowedPath(input, extra);
+  mkdirSync(target, { recursive: true });
+  return target;
+}
+
+export function allowedExists(input: string, extra?: string[]): boolean {
+  return existsSync(allowedPath(input, extra));
+}
+
+/** Whether anything, a dangling link included, has this name. */
+export function allowedEntry(input: string): boolean {
+  var parent = allowedPath(dirname(resolve(input)));
+  try { lstatSync(join(parent, basename(input))); return true; } catch (_error) { return false; }
+}
+
+export function statAllowed(input: string, extra?: string[]): Stats {
+  return statSync(allowedPath(input, extra));
+}
+
+export function listAllowedDir(input: string): Dirent[] {
+  return readdirSync(allowedPath(input), { withFileTypes: true });
+}
+
+/**
+ * A file that was checked earlier and is used again later (the grab session's
+ * DESIGN.md). Refused once its path leads anywhere but the checked file.
+ */
+export function pinFile(path: string, checked?: string): { read(): string; write(data: string): void } {
+  var pinned = checked !== undefined ? checked : realpathSync.native(path);
+  var same = function (): string {
+    if (realOrNull(path) !== pinned) throw new PathRefused(path + " no longer leads to the file that was checked");
+    return pinned;
+  };
+  return {
+    read: function () { return withFile(same(), constants.O_RDONLY, function (fd, stat) { checkFile(path, stat, MAX_SOURCE_BYTES); return readBytes(fd, stat.size).toString("utf8"); }); },
+    write: function (data) { writeChecked(path, same(), data); }
+  };
 }
 
 /** Runs synchronous matching and stops it, backtracking included, after the limit. */
@@ -128,7 +234,8 @@ export function runWithTimeout<T>(what: string, fn: () => T): T {
 export function assertPageUrl(url: string): void {
   var parsed: URL;
   try { parsed = new URL(url); } catch (_error) { return; } // the browser rejects it
-  if (parsed.protocol === "file:") assertFileUrl(url);
+  // The parsed form: the browser also ignores leading spaces and tabs.
+  if (parsed.protocol === "file:") assertFileUrl(parsed.href);
   else if (["http:", "https:", "data:", "about:"].indexOf(parsed.protocol) === -1) {
     throw new PathRefused("only http(s), data and local file addresses can be opened: " + url);
   }
@@ -138,24 +245,38 @@ function assertFileUrl(url: string): void {
   if (!/^file:/i.test(url)) return;
   var path: string;
   try { path = fileURLToPath(url); } catch (_error) { throw refused(url); }
-  allowedPath(path);
+  var target = allowedPath(path);
+  // A folder would be rendered as a listing and graded; a pipe would block.
+  var stat: Stats;
+  try { stat = statSync(target); } catch (_error) { return; }
+  if (!stat.isFile()) throw new PathRefused(path + " is not a regular file");
 }
 
 /**
- * page.goto under the folder rule. For a local page, every file the browser
- * asks for (frames, scripts, styles, images, later navigations) must be inside an
- * allowed folder; one that is not is blocked and the whole call is refused. Call
- * check() again before returning anything read from the page.
+ * page.goto under the folder rule. For a local page, every file that it, its
+ * popups and its frames ask for (scripts, styles, images, later navigations) must
+ * be inside an allowed folder; one that is not is blocked and the whole call is
+ * refused. Call check() again before returning anything read from the page.
  */
 export async function gotoAllowed<R>(page: any, url: string, options: Record<string, unknown>): Promise<{ response: R; check: () => void }> {
   assertPageUrl(url);
+  var local = false;
+  try { local = new URL(url).protocol === "file:"; } catch (_error) { /* the browser rejects it */ }
   var refusal: unknown;
   var inspect = function (target: string): boolean {
-    try { assertFileUrl(target); return true; } catch (error) { refusal = refusal || error; return false; }
+    try { assertFileUrl(target); return true; } catch (error) {
+      if (!refusal) {
+        refusal = !(error instanceof PathRefused) || target === url ? error
+          : new PathRefused("The page " + url + " asked for a file Raven may not open: " + error.message);
+      }
+      return false;
+    }
   };
-  if (/^\s*file:/i.test(url) && typeof page.route === "function") {
-    page.on("request", function (request: any) { inspect(request.url()); });
-    await page.route(function (target: URL) { return target.protocol === "file:"; }, function (route: any) {
+  // The whole browser context, so that popups are held to the rule too.
+  var scope = typeof page.context === "function" ? page.context() : page;
+  if (local && typeof scope.route === "function") {
+    scope.on("request", function (request: any) { inspect(request.url()); });
+    await scope.route(function (target: URL) { return target.protocol === "file:"; }, function (route: any) {
       (inspect(route.request().url()) ? route.fallback() : route.abort()).catch(function () { /* page is closing */ });
     });
   }
@@ -172,4 +293,18 @@ export async function gotoAllowed<R>(page: any, url: string, options: Record<str
   }
   check();
   return { response: response, check: check };
+}
+
+/**
+ * The one read outside the allowed folders: a linked git worktree's `.git` file
+ * names a directory in the main repository, which must name that file back.
+ */
+export function gitWorktreePointsBack(gitDir: string, dotGit: string): boolean {
+  try {
+    return withFile(join(gitDir, "gitdir"), constants.O_RDONLY, function (fd, stat) {
+      return stat.isFile() && realOrNull(readBytes(fd, Math.min(stat.size, 4096)).toString("utf8").trim()) === dotGit;
+    });
+  } catch (_error) {
+    return false;
+  }
 }

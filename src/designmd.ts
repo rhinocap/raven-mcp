@@ -207,9 +207,16 @@ export function readDesignMd(path: string, read: ReadText = readUtf8): ParsedDes
   };
 }
 
-export async function initDesignMd(path: string, source: DesignMdInitSource): Promise<DesignMdInitResult> {
+type DesignIo = { exists(path: string): boolean; mkdir(path: string): unknown; write(path: string, data: string): void };
+const plainIo: DesignIo = {
+  exists: existsSync,
+  mkdir: (path) => mkdirSync(path, { recursive: true }),
+  write: (path, data) => writeFileSync(path, data, "utf8")
+};
+
+export async function initDesignMd(path: string, source: DesignMdInitSource, io: DesignIo = plainIo): Promise<DesignMdInitResult> {
   var abs = resolve(path);
-  if (existsSync(abs)) {
+  if (io.exists(abs)) {
     throw new Error("DESIGN.md already exists at " + abs);
   }
 
@@ -220,8 +227,8 @@ export async function initDesignMd(path: string, source: DesignMdInitSource): Pr
       ? await fetchStarterDesignMd(normalized.slug)
       : createBlankDesignMd();
 
-  mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, serializeDesignMd(doc), "utf8");
+  io.mkdir(dirname(abs));
+  io.write(abs, serializeDesignMd(doc));
 
   return {
     path: abs,
@@ -232,9 +239,9 @@ export async function initDesignMd(path: string, source: DesignMdInitSource): Pr
   };
 }
 
-export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }, read: ReadText = readUtf8): DesignMdUpdateResult {
+export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }, read: ReadText = readUtf8, io: DesignIo = plainIo): DesignMdUpdateResult {
   var abs = resolve(path);
-  if (!existsSync(abs)) {
+  if (!io.exists(abs)) {
     throw new Error("DESIGN.md not found at " + abs);
   }
 
@@ -276,7 +283,7 @@ export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet
   var candidate = rawParts.prefix + joinRawLines(lines) + rawParts.suffix;
   var result = parseDesignMd(candidate);
   validateDesignMdRefs(result.frontmatter);
-  writeFileSync(abs, candidate, "utf8");
+  io.write(abs, candidate);
 
   return {
     path: abs,

@@ -26,7 +26,8 @@
 //      engine, and a mood board is the moment a human looks and says "yes,
 //      that" — generating past that look would delete the reason to look.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { allowedPath } from "./safe-files.js";
+import { homedir } from "node:os";
+import { makeAllowedDir, readAllowedFile, statAllowed, writeAllowedFile } from "./safe-files.js";
 import { basename, join, resolve } from "node:path";
 import {
   getTasteProfile,
@@ -359,8 +360,7 @@ function localImages(
       // statSync().isFile(), not existsSync — a directory at the path is this
       // codebase's own known failure shape and must read as unusable, not
       // fall into readFileSync's EISDIR with a less specific message.
-      const realImagePath = allowedPath(imagePath);
-      const stat = statSync(realImagePath);
+      const stat = statAllowed(imagePath);
       if (!stat.isFile()) {
         warnings.push("Local image '" + rawPath + "' is not a regular file — skipped.");
         continue;
@@ -382,7 +382,7 @@ function localImages(
         warnings.push("Local image '" + rawPath + "' (" + stat.size + " bytes) exceeds the per-image embed cap — skipped.");
         continue;
       }
-      bytes = readFileSync(realImagePath);
+      bytes = readAllowedFile(imagePath, MAX_EMBED_IMAGE_BYTES);
     } catch (error) {
       warnings.push("Local image '" + rawPath + "' could not be read (" + String(error instanceof Error ? error.message : error) + ") — skipped.");
       continue;
@@ -572,25 +572,26 @@ export async function generateMoodBoard(input: MoodBoardInput): Promise<MoodBoar
     fileStem = safeFilename(profile.name) + "--" + safeFilename(binding.project);
   }
 
-  // output_dir is honored wherever it points — this is a LOCAL stdio tool
-  // writing to the caller's own disk (same contract as every other file-
-  // writing tool here), and the remote endpoint never sees it:
-  // generate_mood_board is in REMOTE_GATED_TOOLS.
-  const outputDir = typeof input.output_dir === "string" && input.output_dir.trim().length > 0
-    ? resolve(input.output_dir)
-    : join(tasteHome(), "moodboards");
-  mkdirSync(outputDir, { recursive: true });
+  // A folder the caller names must be Raven's own or an allowed one.
+  const named = typeof input.output_dir === "string" && input.output_dir.trim().length > 0;
+  const own = [join(homedir(), ".raven"), tasteHome()];
+  const outputDir = named ? resolve(input.output_dir as string) : join(tasteHome(), "moodboards");
+  if (named) makeAllowedDir(outputDir, own);
+  else mkdirSync(outputDir, { recursive: true });
+  const write = named
+    ? (path: string, data: string | Uint8Array) => writeAllowedFile(path, data, own)
+    : (path: string, data: string | Uint8Array) => writeFileSync(path, data);
 
   const html = buildMoodBoardDocument(data);
   const htmlPath = join(outputDir, fileStem + ".html");
-  writeFileSync(htmlPath, html, "utf8");
+  write(htmlPath, html);
 
   let imagePath: string | null = null;
   const png = await renderBoardImage(html);
   if (png !== null) {
     imagePath = join(outputDir, fileStem + ".png");
     try {
-      writeFileSync(imagePath, png);
+      write(imagePath, png);
     } catch (error) {
       imagePath = null;
       warnings.push("Board PNG could not be written: " + String(error instanceof Error ? error.message : error));

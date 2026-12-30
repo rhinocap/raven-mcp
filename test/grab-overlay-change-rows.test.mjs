@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   withPanelsOverlay, skipIfNoBrowser, selectElement, editStyle, typeInstruction,
-  setScope, sendBatch, readTray, normalizePayload, shadowEval
+  setScope, sendBatch, readTray, normalizePayload, shadowEval, clickWhenStill
 } from './grab-panels-harness.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -185,20 +185,7 @@ test('Retry keeps the element label the designer saw when it was sent', async (t
     const openAll = () => shadowEval(page, (root) => { root.querySelectorAll('[data-change-tray-toggle][aria-expanded="false"]').forEach((b) => b.click()); return true; });
     await page.waitForFunction(() => Boolean(document.querySelector('[data-raven-grab-overlay]').shadowRoot.querySelector('[data-retry-change]')), null, { timeout: 15000 });
     await openAll();
-    // Wait for the tray body to finish opening, so the click lands on Retry itself.
-    await page.waitForFunction(() => {
-      const root = document.querySelector('[data-raven-grab-overlay]').shadowRoot;
-      const button = root.querySelector('[data-retry-change]');
-      if (!button) return false;
-      button.scrollIntoView({ block: 'center' });
-      const r = button.getBoundingClientRect();
-      return root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === button;
-    }, null, { timeout: 5000 });
-    const retry = await shadowEval(page, (root) => {
-      const r = root.querySelector('[data-retry-change]').getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await page.mouse.click(retry.x, retry.y);
+    await clickWhenStill(page, '[data-retry-change]');
     await openAll();
     const pending = (await readTray(page)).flatMap((section) => section.rows).find((row) => row.line1 === 'Style – padding' && row.status === 'Pending');
     assert.ok(pending, 'the retried row is pending again');

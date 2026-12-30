@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.RAVEN_ALLOWED_DIRS = tmpdir();
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distTaste = path.resolve(__dirname, '../dist/taste.js');
 const distPortrait = path.resolve(__dirname, '../dist/taste-portrait.js');

@@ -2,15 +2,16 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { request as httpsRequest } from "https";
 import type { Duplex } from "stream";
 import { randomBytes } from "crypto";
-import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, statSync, writeFileSync } from "fs";
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, writeFileSync } from "fs";
 import { basename, join, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { tmpdir } from "os";
 import { z } from "zod";
-import { flattenDesignTokens, parseDesignMd, readDesignMd, updateDesignMd, type DesignMdNode } from "./designmd.js";
+import { flattenDesignTokens, parseDesignMd, updateDesignMd, type DesignMdNode } from "./designmd.js";
 import { newGrabMotionState, readMotionJob, refreshMotionTaste, startMotionJob, stopGrabMotion, type GrabMotionOptions, type GrabMotionState } from "./grab-motion.js";
 import { suggestMotion } from "./motion-suggest/index.js";
 import { handleAttachmentRequest, MAX_ATTACHMENT_BODY_BYTES, MAX_SESSION_ATTACHMENTS, pruneGrabInbox, type GrabAttachmentRecord } from "./grab-inbox.js";
+import { pinFile } from "./safe-files.js";
 
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var PKG_ROOT = resolve(join(__dirname, ".."));
@@ -361,14 +362,22 @@ interface BridgeSession {
   motion?: GrabMotionState;
 }
 
-export type GrabSessionOptions = { motion?: GrabMotionOptions };
+// checkedFile: the link-resolved DESIGN.md the tool checked; the session reads and writes only that file.
+export type GrabSessionOptions = { motion?: GrabMotionOptions; checkedFile?: string };
 
 var currentSession: BridgeSession | null = null;
 var originalFetch: typeof fetch | null = null;
 
-function grabProjectName(designMdPath: string): string {
+// The session's DESIGN.md, held to the file that was there when it started.
+var designFile: ReturnType<typeof pinFile> | undefined;
+function readDesignFile(): string {
+  return designFile!.read();
+}
+const designFileIo = { exists: () => true, mkdir: () => undefined, write: (_path: string, data: string) => designFile!.write(data) };
+
+function grabProjectName(): string {
   try {
-    var name = readDesignMd(designMdPath).frontmatter.name;
+    var name = parseDesignMd(readDesignFile()).frontmatter.name;
     if (typeof name === "string" && name.trim()) return name.trim();
   } catch (_err) {
     // Session startup already validates the file; naming should not block the bridge.
@@ -428,8 +437,9 @@ export async function startGrabSession(path?: string, port?: number, proxyTarget
     }
   }
 
+  designFile = pinFile(abs, options && options.checkedFile);
   var key = randomBytes(32).toString("hex");
-  var projectName = grabProjectName(abs);
+  var projectName = grabProjectName();
   resetProxyCookieJar();
 
   var server = createServer(function (req, res) {
@@ -694,7 +704,7 @@ export function queueGrabSelection(selection: unknown): GrabBridgeSelection {
 
 export function getPageTemplate(page: string): { templateId: string; page: string; slots: Array<TemplateSlot & { orphaned?: boolean; validated?: false }>; validation: TemplateValidationResult[] | null } {
   var session = requireGrabSession();
-  var raw = readFileSync(session.path, "utf8");
+  var raw = readDesignFile();
   var parsed = parseDesignMd(raw);
   var templates = objectNode(parsed.frontmatter.templates);
   var templateIds = Object.keys(templates);
@@ -766,13 +776,13 @@ export function setTemplateSlots(page: string, templateId: string, slots: unknow
       name: templateId + ".pages." + encodePageKey(page) + ".slots",
       value: JSON.stringify(slotValues)
     }
-  });
+  }, readDesignFile, designFileIo);
   return { saved: true, count: parsedSlots.length };
 }
 
 export function listTemplates(): Array<{ templateId: string; pages: string[] }> {
   var session = requireGrabSession();
-  var parsed = parseDesignMd(readFileSync(session.path, "utf8"));
+  var parsed = parseDesignMd(readDesignFile());
   var templates = objectNode(parsed.frontmatter.templates);
   return Object.keys(templates).map(function (templateId) {
     return { templateId: templateId, pages: Object.keys(objectNode(objectNode(templates[templateId]).pages)).map(decodePageKey) };
@@ -799,13 +809,13 @@ export function setComponent(artifact: unknown): { saved: true; componentId: str
       name: parsed.componentId,
       value: JSON.stringify(record)
     }
-  });
+  }, readDesignFile, designFileIo);
   return { saved: true, componentId: parsed.componentId };
 }
 
 export function listComponents(page?: string): Array<{ componentId: string; name: string; page: string; rootSelector: string }> {
   var session = requireGrabSession();
-  var parsed = parseDesignMd(readFileSync(session.path, "utf8"));
+  var parsed = parseDesignMd(readDesignFile());
   var components = objectNode(parsed.frontmatter.components);
   return Object.keys(components).map(function (componentId) {
     var raw = components[componentId];
@@ -828,7 +838,7 @@ export function listComponents(page?: string): Array<{ componentId: string; name
 
 export function getComponent(componentId: string): { componentId: string; name: string; page: string; rootSelector: string; subtree: ComponentSubtree | null; note?: string; capturedAt?: string } {
   var session = requireGrabSession();
-  var parsed = parseDesignMd(readFileSync(session.path, "utf8"));
+  var parsed = parseDesignMd(readDesignFile());
   var components = objectNode(parsed.frontmatter.components);
   if (components[componentId] === undefined) {
     throw new Error("Component not found: " + componentId);
@@ -1071,7 +1081,7 @@ function commitGrabBatch(batchId?: string): { committed: true; batchId: string; 
 function persistFixedMove(intent: LayersIntent): void {
   var session = requireGrabSession();
   var templateId = getPageTemplate(intent.page).templateId;
-  var parsed = parseDesignMd(readFileSync(session.path, "utf8"));
+  var parsed = parseDesignMd(readDesignFile());
   var templates = objectNode(parsed.frontmatter.templates);
   var pages = objectNode(objectNode(templates[templateId]).pages);
   var pageKey = encodePageKey(intent.page);
@@ -1106,7 +1116,7 @@ function persistFixedMove(intent: LayersIntent): void {
       name: templateId + ".pages." + pageKey + ".fixedMoves",
       value: JSON.stringify(fixedMoves)
     }
-  });
+  }, readDesignFile, designFileIo);
 }
 
 function notifyFixedMove(intent: LayersIntent): void {
@@ -2363,7 +2373,7 @@ async function buildGrabResponse(designMdPath: string, key: string, method: stri
 
   if (method === "GET" && pathname === "/tokens") {
     try {
-      var raw = readFileSync(designMdPath, "utf8");
+      var raw = readDesignFile();
       var parsed = parseDesignMd(raw);
       var tokens = flattenDesignTokens(parsed.frontmatter);
       // While proxying, this response is readable by the proxied page's own

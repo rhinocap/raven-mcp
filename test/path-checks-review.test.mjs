@@ -150,7 +150,7 @@ test('a folder that does not exist, or is a file, is named and widens nothing', 
   try {
     const r = await call('audit_contract', { contract_spec: { fields: ['x'] }, file_paths: [file] });
     assert.match(r.json.read_warnings[0], /outside the project folder/);
-    assert.ok(r.json.read_warnings[0].includes('no such folder exists: ' + typo + ', ' + file), r.json.read_warnings[0]);
+    assert.ok(r.json.read_warnings[0].includes('other than / and the home folder): ' + typo + ', ' + file), r.json.read_warnings[0]);
   } finally { delete process.env.RAVEN_ALLOWED_DIRS; }
 });
 

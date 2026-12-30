@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   getTasteProfile,
@@ -13,6 +12,9 @@ import {
   type TasteRule,
 } from "./taste.js";
 import type { TasteStore } from "./taste-store.js";
+import { homedir } from "node:os";
+import { makeAllowedDir, writeAllowedFile } from "./safe-files.js";
+import { tasteHome } from "./taste-store.js";
 
 export type TastePortraitInput = {
   store: TasteStore;
@@ -59,8 +61,9 @@ export async function generateTastePortrait(input: TastePortraitInput): Promise<
     throw new Error("No bound taste surfaces found for profile: " + profile.name);
   }
 
+  const own = [join(homedir(), ".raven"), tasteHome()];
   const outputDir = resolve(input.output_dir);
-  mkdirSync(outputDir, { recursive: true });
+  makeAllowedDir(outputDir, own);
 
   const files: { path: string; surface: string; project: string }[] = [];
   const warnings: string[] = [];
@@ -72,14 +75,14 @@ export async function generateTastePortrait(input: TastePortraitInput): Promise<
     warnings.push(...page.warnings);
     const filename = safeFilename(binding.project) + ".html";
     const outPath = join(outputDir, filename);
-    writeFileSync(outPath, renderPortraitPage(page), "utf8");
+    writeAllowedFile(outPath, renderPortraitPage(page), own);
     files.push({ path: outPath, surface: binding.surface, project: binding.project });
   }
 
   let indexPath: string | undefined;
   if (project === undefined) {
     indexPath = join(outputDir, "index.html");
-    writeFileSync(indexPath, renderGalleryIndex(profile.name, files, bindings, generatedAt), "utf8");
+    writeAllowedFile(indexPath, renderGalleryIndex(profile.name, files, bindings, generatedAt), own);
   }
 
   const result: TastePortraitResult = { files, warnings };
