@@ -2,8 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import path from 'node:path';
+import path, { dirname } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+const readText = (file) => readFileSync(file, 'utf8');
+const writeText = (file, data) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, data); };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const diff = await import('../dist/design-system-diff.js');
@@ -21,16 +25,16 @@ test('taxonomy and Raven canonical baseline load', () => {
 
 test('config writes, reads, and rejects unsupported kinds', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'raven-ds-'));
-  const config = diff.configureSource(dir, { source: { kind: 'design-file', path: 'DESIGN.md' }, platform: 'web-pointer', aliases: { cta: 'button' } });
-  assert.deepEqual(diff.readSourceConfig(dir), config);
-  assert.throws(() => diff.configureSource(dir, { source: { kind: 'figma', path: 'x' }, platform: 'web-pointer' }), /figma not yet supported/);
+  const config = diff.configureSource(dir, { source: { kind: 'design-file', path: 'DESIGN.md' }, platform: 'web-pointer', aliases: { cta: 'button' } }, writeText);
+  assert.deepEqual(diff.readSourceConfig(dir, readText), config);
+  assert.throws(() => diff.configureSource(dir, { source: { kind: 'figma', path: 'x' }, platform: 'web-pointer' }, writeText), /figma not yet supported/);
 });
 
 test('token-only DESIGN.md reports unknown coverage, never missing components', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'raven-ds-'));
   const designPath = path.join(dir, 'DESIGN.md');
   await import('node:fs/promises').then((fs) => fs.writeFile(designPath, '---\ncolors:\n  primary: black\n---\nBody'));
-  const report = diff.diffDesignSystem(diff.inventoryFromDesignMd(designPath), 'raven-canonical', { platform: 'web-pointer' });
+  const report = diff.diffDesignSystem(diff.inventoryFromDesignMd(designPath, readText), 'raven-canonical', { platform: 'web-pointer' });
   assert.equal(report.coverage.components.pct, null);
   assert.equal(report.errors.some((finding) => finding.type === 'missing_component'), false);
   assert.match(report.summary, /unknown/i);
@@ -100,7 +104,7 @@ test('missing focus-visible caps an otherwise above-cap report at score 74 and g
   assert.equal(capped.grade, 'C');
   assert.match(capped.summary, /caps the score at 74 and grade at C/);
 
-  const report = diff.diffDesignSystem(diff.inventoryFromDesignMd(fixture), 'raven-canonical', { platform: 'web-pointer' });
+  const report = diff.diffDesignSystem(diff.inventoryFromDesignMd(fixture, readText), 'raven-canonical', { platform: 'web-pointer' });
   const critical = report.errors.filter((finding) => finding.type === 'missing_state' && finding.component === 'button');
   assert.deepEqual(critical.map((finding) => finding.detail), ['Missing required state: focus-visible']);
   assert.ok(['C', 'D', 'F'].includes(report.grade));

@@ -51,7 +51,7 @@ Local tools open files only inside the folder the server was started in. The hom
 }
 ```
 
-A local page Raven renders may still load web addresses (fonts and styles need it), so open only pages you trust. Files may also be written to Raven's own folder (`~/.raven`), and fonts read from Raven's font folder and the system font folders. The rule follows paths, so a hard link inside an allowed folder to a file outside it is not detected.
+A local page Raven renders may still load web addresses (fonts and styles need it), so open only pages you trust. Files may also be written to, and playgrounds opened from, Raven's own folders (`~/.raven`, and `RAVEN_TASTE_HOME` when set), and fonts read from Raven's font folder and the system font folders. The rule follows paths, so a hard link inside an allowed folder to a file outside it is not detected. For a linked git worktree, `decision_import` also reads the history kept in the main repository.
 
 With the `.mcpb` extension, choose the folders under **Folders Raven may open** in the extension's settings. A local `file://` page follows the same rule, including every script, style, image and frame it loads from disk. After adding a folder, pass screenshot references to `bind_taste_surface` again so their traits are captured.
 

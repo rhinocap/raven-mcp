@@ -23,7 +23,7 @@ import { getTasteProfile, resolveSurfaceBinding } from "../taste.js";
 import { tasteHome, type TasteStore } from "../taste-store.js";
 import { applyTasteNotes } from "./taste-map.js";
 import { near, validateMotionSchema, type MotionParam, type MotionSchema } from "./validate.js";
-import { allowedFile, expandHome, makeAllowedDir, replaceAllowedFile } from "../safe-files.js";
+import { allowedFile, expandHome, makeAllowedDir, ownFolders, replaceAllowedFile } from "../safe-files.js";
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MOTION_DIR = join(PKG_ROOT, "src", "data", "motion");
@@ -470,7 +470,7 @@ function writePlayground(input: MotionPlaygroundInput, built: Built, source: { m
     if (!/\.html$/i.test(input.output_path)) throw new Error("output_path must end in .html");
     htmlPath = resolve(input.output_path);
     playgroundId = basename(htmlPath).replace(/\.html$/i, "");
-    const own = [join(homedir(), ".raven"), tasteHome()];
+    const own = ownFolders(tasteHome());
     makeAllowedDir(dirname(htmlPath), own);
     replaceAllowedFile(htmlPath, html, own);
   } else {

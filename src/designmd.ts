@@ -191,11 +191,7 @@ export function extractComponentManifest(frontmatter: DesignMdNode): { component
 }
 
 type ReadText = (path: string) => string;
-function readUtf8(path: string): string {
-  return readFileSync(path, "utf8");
-}
-
-export function readDesignMd(path: string, read: ReadText = readUtf8): ParsedDesignMd & { path: string; tokens: FlattenedDesignToken[] } {
+export function readDesignMd(path: string, read: ReadText): ParsedDesignMd & { path: string; tokens: FlattenedDesignToken[] } {
   var abs = resolve(path);
   var raw = read(abs);
   var parsed = parseDesignMd(raw);
@@ -208,13 +204,7 @@ export function readDesignMd(path: string, read: ReadText = readUtf8): ParsedDes
 }
 
 type DesignIo = { exists(path: string): boolean; mkdir(path: string): unknown; write(path: string, data: string): void };
-const plainIo: DesignIo = {
-  exists: existsSync,
-  mkdir: (path) => mkdirSync(path, { recursive: true }),
-  write: (path, data) => writeFileSync(path, data, "utf8")
-};
-
-export async function initDesignMd(path: string, source: DesignMdInitSource, io: DesignIo = plainIo): Promise<DesignMdInitResult> {
+export async function initDesignMd(path: string, source: DesignMdInitSource, io: DesignIo): Promise<DesignMdInitResult> {
   var abs = resolve(path);
   if (io.exists(abs)) {
     throw new Error("DESIGN.md already exists at " + abs);
@@ -239,7 +229,7 @@ export async function initDesignMd(path: string, source: DesignMdInitSource, io:
   };
 }
 
-export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }, read: ReadText = readUtf8, io: DesignIo = plainIo): DesignMdUpdateResult {
+export function updateDesignMd(path: string, mutation: { set?: DesignMdUpdateSet; rename?: DesignMdUpdateRename; remove?: DesignMdUpdateRemove }, read: ReadText, io: DesignIo): DesignMdUpdateResult {
   var abs = resolve(path);
   if (!io.exists(abs)) {
     throw new Error("DESIGN.md not found at " + abs);

@@ -58,13 +58,35 @@ function allowedRoots(): string[] {
   return roots;
 }
 
-function refused(input: string): PathRefused {
+function outsideText(input: string): string {
   var roots = allowedRoots();
+  return input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") + ")";
+}
+
+// Advises only a folder that exists and that the setting accepts: the input
+// itself when it is a folder, else the folder that holds it.
+function advice(input: string): string {
+  var full = resolve(expandHome(input));
+  var folder = full;
+  try { if (!statSync(full).isDirectory()) folder = dirname(full); } catch (_error) { folder = dirname(full); }
+  if (realOrNull(folder) === null) return ". It does not exist; use a path inside the project folder, or an existing folder that you have allowed.";
+  if (settingRoot(folder) === null) return ". The home folder and / cannot be allowed; use a folder of its own.";
+  return ". To allow it, add " + folder + " to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server, " +
+    "or to \"Folders Raven may open\" in the Claude Desktop extension settings.";
+}
+
+function refused(input: string): PathRefused {
   var ignored = configuredDirs().filter(function (entry) { return settingRoot(entry) === null; });
-  return new PathRefused(input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") +
-    "). To allow it, add " + dirname(resolve(expandHome(input))) + " to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server, " +
-    "or to \"Folders Raven may open\" in the Claude Desktop extension settings." +
+  return new PathRefused(outsideText(input) + advice(input) +
     (ignored.length ? " Ignored in RAVEN_ALLOWED_DIRS (it takes existing folders, as absolute paths or ~/, other than / and the home folder): " + ignored.join(", ") + "." : ""));
+}
+
+/** Raven's own folders: it writes there, and opens its playgrounds from there. */
+export function ownFolders(tasteHome: string): string[] {
+  return [join(homedir(), ".raven"), tasteHome].filter(function (dir) {
+    var full = resolve(dir);
+    return full !== homedir() && full !== parse(full).root;
+  });
 }
 
 // Link-resolved form of a path whose end may not exist; null for a dangling link.
@@ -89,7 +111,9 @@ function realTarget(input: string): string | null {
  */
 export function allowedPath(input: string, extra: string[] = []): string {
   // A drive or UNC path means nothing on this system.
-  if (process.platform !== "win32" && !isAbsolute(input) && win32.isAbsolute(input)) throw refused(input);
+  if (process.platform !== "win32" && !isAbsolute(input) && win32.isAbsolute(input)) {
+    throw new PathRefused(outsideText(input) + ": it is a Windows path, which is not opened on this system.");
+  }
   var target = realTarget(input);
   var roots = allowedRoots().concat(extra.map(function (dir) { return realTarget(dir); }).filter(function (dir): dir is string { return dir !== null; }));
   var inside = target !== null && roots.some(function (root) {
@@ -244,12 +268,38 @@ export function assertPageUrl(url: string): void {
 function assertFileUrl(url: string): void {
   if (!/^file:/i.test(url)) return;
   var path: string;
-  try { path = fileURLToPath(url); } catch (_error) { throw refused(url); }
+  try { path = fileURLToPath(url); } catch (_error) {
+    if (new URL(url).host) throw new PathRefused("file addresses with a host are not opened: " + url);
+    throw new PathRefused(url + " is not a file address that can be opened");
+  }
   var target = allowedPath(path);
   // A folder would be rendered as a listing and graded; a pipe would block.
   var stat: Stats;
   try { stat = statSync(target); } catch (_error) { return; }
   if (!stat.isFile()) throw new PathRefused(path + " is not a regular file");
+}
+
+// Why a local page's request was refused, in terms of what the page says.
+function pageRefusal(page: string, target: string, error: PathRefused): PathRefused {
+  var path: string | null = null;
+  try { path = fileURLToPath(target); } catch (_error) { /* a host, or not a path */ }
+  if (path !== null) {
+    var address = new URL(target).pathname;
+    var missing = !existsSync(path);
+    var source = "";
+    try { source = readAllowedFile(fileURLToPath(page), MAX_SOURCE_BYTES).toString("utf8"); } catch (_error) { /* no source to look at */ }
+    var written = ["\"", "'", "(", "="].some(function (before) { return source.includes(before + address); });
+    // "/assets/app.css" in a page means the site's root; on disk it is the top of the disk.
+    if (written || (missing && !existsSync(parse(path).root + path.slice(parse(path).root.length).split(sep)[0]))) {
+      return new PathRefused("The page " + page + " uses addresses that start with \"/\", such as \"" + address + "\". From a file on disk these point to the top of the disk, " +
+        "not to your project, so Raven did not open them and did not grade the page. Serve the folder with your project's preview command " +
+        "(for example \"npx vite preview\") and pass the http address.");
+    }
+    if (missing) {
+      return new PathRefused("The page " + page + " asked for " + path + ", which does not exist and is outside the project folder. Fix or remove that address in the page.");
+    }
+  }
+  return new PathRefused("The page " + page + " asked for a file Raven may not open: " + error.message);
 }
 
 /**
@@ -266,8 +316,7 @@ export async function gotoAllowed<R>(page: any, url: string, options: Record<str
   var inspect = function (target: string): boolean {
     try { assertFileUrl(target); return true; } catch (error) {
       if (!refusal) {
-        refusal = !(error instanceof PathRefused) || target === url ? error
-          : new PathRefused("The page " + url + " asked for a file Raven may not open: " + error.message);
+        refusal = !(error instanceof PathRefused) || target === url ? error : pageRefusal(url, target, error);
       }
       return false;
     }
@@ -302,9 +351,21 @@ export async function gotoAllowed<R>(page: any, url: string, options: Record<str
 export function gitWorktreePointsBack(gitDir: string, dotGit: string): boolean {
   try {
     return withFile(join(gitDir, "gitdir"), constants.O_RDONLY, function (fd, stat) {
-      return stat.isFile() && realOrNull(readBytes(fd, Math.min(stat.size, 4096)).toString("utf8").trim()) === dotGit;
+      // git may write this path relative to the git directory.
+      return stat.isFile() && realOrNull(resolve(gitDir, readBytes(fd, Math.min(stat.size, 4096)).toString("utf8").trim())) === dotGit;
     });
   } catch (_error) {
     return false;
   }
+}
+
+/** lstat of an allowed path as given, so that a link is seen as a link. */
+export function linkStatAllowed(input: string, extra?: string[]): Stats {
+  allowedPath(input, extra);
+  return lstatSync(resolve(input));
+}
+
+/** Whether a DESIGN.md that the tool already checked is there. */
+export function designFileExists(path: string): boolean {
+  return existsSync(path);
 }

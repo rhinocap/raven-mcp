@@ -10,18 +10,25 @@
 // deleted, so the seeded dir is the load-bearing half of that fixture.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, chmodSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// The library takes its reader and writer from the caller; these tests pass plain ones.
+const read = (file) => readFileSync(file, 'utf8');
+const io = { exists: existsSync, mkdir: (file) => mkdirSync(file, { recursive: true }), write: (file, data) => writeFileSync(file, data) };
+const withPlainFiles = (mod) => ({ ...mod,
+  initDesignMd: (file, source) => mod.initDesignMd(file, source, io),
+  updateDesignMd: (file, mutation) => mod.updateDesignMd(file, mutation, read, io) });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 process.env.RAVEN_NO_USAGE_LOG = '1';
 
 const us = await import(path.resolve(repoRoot, 'dist/user-systems.js'));
-const designmd = await import(path.resolve(repoRoot, 'dist/designmd.js'));
+const designmd = withPlainFiles(await import(path.resolve(repoRoot, 'dist/designmd.js')));
 const indexMod = await import(path.resolve(repoRoot, 'dist/index.js'));
 
 function withSystemsHome(fn) {

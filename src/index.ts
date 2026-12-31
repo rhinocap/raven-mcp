@@ -1761,7 +1761,7 @@ function allowedGitDir(repo: string): string {
     if (allowedEntry(join(directory, "HEAD")) && allowedEntry(join(directory, "objects"))) return checkGitDir(directory);
     var parent = dirname(directory);
     if (parent === directory) throw new Error("no git repository here");
-    try { allowedPath(parent); } catch (_error) { throw new Error("no git repository inside the allowed folders"); }
+    try { allowedPath(parent); } catch (_error) { throw new Error("no git repository inside the allowed folders; a repository in a parent folder is not used; add the repository's top folder to RAVEN_ALLOWED_DIRS (or to \"Folders Raven may open\")"); }
     directory = parent;
   }
 }

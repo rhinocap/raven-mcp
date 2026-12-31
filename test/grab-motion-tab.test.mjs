@@ -467,6 +467,8 @@ test('after ten jobs in ten minutes both buttons read "Wait a few minutes" and a
     await page.waitForFunction(() => document.querySelector('[data-raven-grab-overlay]').shadowRoot.querySelector('[data-motion-find]:not([disabled])'));
     await clickAt(page, (root, c) => (0, eval)('(' + c + ')')(root.querySelector('[data-motion-find]')), centre.toString());
     await page.waitForFunction(() => document.querySelector('[data-raven-grab-overlay]').shadowRoot.querySelector('[data-motion-find]')?.textContent === 'Wait a few minutes', null, { timeout: 5000 });
+    // The listener records the 429 only after reading its body; wait for that.
+    for (let t = 0; !limited.length && t < 200; t++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(limited.length, 1);
     assert.ok(limited[0].retry_after_ms > 0 && limited[0].retry_after_ms <= 600000, JSON.stringify(limited[0]));
     await clearOfPanels(page);

@@ -34,7 +34,7 @@ const DATA_URL_PREFIX = /^data:image\/png;base64,/i;
 export async function auditAssetIntegrity(
   imagePaths: string[],
   opts: AssetIntegrityOptions = {},
-  read: (path: string) => Buffer = readFileSync
+  read: (path: string) => Buffer
 ): Promise<AssetIntegrityResult[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to clean-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;

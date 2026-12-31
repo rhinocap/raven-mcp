@@ -11,7 +11,7 @@ import { flattenDesignTokens, parseDesignMd, updateDesignMd, type DesignMdNode }
 import { newGrabMotionState, readMotionJob, refreshMotionTaste, startMotionJob, stopGrabMotion, type GrabMotionOptions, type GrabMotionState } from "./grab-motion.js";
 import { suggestMotion } from "./motion-suggest/index.js";
 import { handleAttachmentRequest, MAX_ATTACHMENT_BODY_BYTES, MAX_SESSION_ATTACHMENTS, pruneGrabInbox, type GrabAttachmentRecord } from "./grab-inbox.js";
-import { pinFile } from "./safe-files.js";
+import { designFileExists, pinFile } from "./safe-files.js";
 
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var PKG_ROOT = resolve(join(__dirname, ".."));
@@ -432,7 +432,7 @@ export async function startGrabSession(path?: string, port?: number, proxyTarget
     abs = tempDesignPath;
   } else {
     abs = resolve(path);
-    if (!existsSync(abs)) {
+    if (!designFileExists(abs)) {
       throw new Error("DESIGN.md not found at " + abs);
     }
   }

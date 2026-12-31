@@ -14,7 +14,7 @@ const RULES = {
   'review_diff project': 'project name, or a path inside an allowed folder',
   'polish_diff project': 'project name, or a path inside an allowed folder',
   'init_design_md path': 'inside an allowed folder',
-  'init_design_md from': 'template name or web address, else a file inside an allowed folder',
+  'init_design_md from': 'blank, a stored system id, or a starter name fetched from one fixed site; opens no path or address of the caller\'s',
   'update_design_md path': 'inside an allowed folder',
   'start_grab_session path': 'inside an allowed folder; the session stays on the checked file',
   'start_grab_session proxy_target': 'web address (http or https) only',
@@ -151,7 +151,72 @@ const NOT_PATH = {
   list_taste_decisions: ['profile', 'project', 'dimension'],
   generate_taste_portrait: ['profile', 'project'],
   generate_mood_board: ['profile', 'project'],
-  create_motion_playground: ['fragment', 'title', 'overrides.controls.*.label', 'overrides.controls.*.default', 'overrides.groups.*', 'profile', 'project'],
+  create_motion_playground: ['fragment', 'title', 'overrides.controls.*.label', 'overrides.controls.*.default', 'overrides.groups.*', 'profile', 'project',
+    // Every other string field of the timeline schema: ids, names, text, colors and parameter names.
+    'timeline.id',
+    'timeline.title',
+    'timeline.concept',
+    'timeline.stage.background',
+    'timeline.stage.background.param',
+    'timeline.stage.artworkPosition[].param',
+    'timeline.stage.fragmentPosition[].param',
+    'timeline.trigger.target',
+    'timeline.restPhase',
+    'timeline.targets.*.text',
+    'timeline.targets.*.font',
+    'timeline.targets.*.size.param',
+    'timeline.targets.*.position[].param',
+    'timeline.targets.*.anchor[].param',
+    'timeline.targets.*.origin[].param',
+    'timeline.targets.*.color',
+    'timeline.targets.*.color.param',
+    'timeline.targets.*.lang',
+    'timeline.targets.*.lineHeight.param',
+    'timeline.targets.*.id',
+    'timeline.targets.*.label',
+    'timeline.phases[].id',
+    'timeline.phases[].label',
+    'timeline.phases[].duration.param',
+    'timeline.tracks[].target',
+    'timeline.tracks[].phase',
+    'timeline.tracks[].from',
+    'timeline.tracks[].from.top.param',
+    'timeline.tracks[].from.right.param',
+    'timeline.tracks[].from.bottom.param',
+    'timeline.tracks[].from.left.param',
+    'timeline.tracks[].from.param',
+    'timeline.tracks[].to',
+    'timeline.tracks[].to.top.param',
+    'timeline.tracks[].to.right.param',
+    'timeline.tracks[].to.bottom.param',
+    'timeline.tracks[].to.left.param',
+    'timeline.tracks[].to.param',
+    'timeline.tracks[].duration.param',
+    'timeline.tracks[].delay.param',
+    'timeline.tracks[].easing.spring.duration.param',
+    'timeline.tracks[].easing.spring.bounce.param',
+    'timeline.tracks[].easing.param',
+    'timeline.tracks[].stagger.each.param',
+    'timeline.groups[].id',
+    'timeline.groups[].label',
+    'timeline.params[].id',
+    'timeline.params[].label',
+    'timeline.params[].group',
+    'timeline.params[].help',
+    'timeline.params[].default',
+    'timeline.params[].swatches[]',
+    'timeline.params[].options[].value',
+    'timeline.params[].options[].label',
+    'timeline.params[].stops[].label',
+    'timeline.presets[].id',
+    'timeline.presets[].label',
+    'timeline.constraints[].a',
+    'timeline.constraints[].b',
+    'timeline.constraints[].why',
+    'timeline.styles.*.font',
+    'timeline.styles.*.color',
+    'timeline.styles.*.background',
+    'timeline.styles.*.borderColor'],
   suggest_motion: ['profile', 'project', 'selector'],
   list_taste_profiles: ['.*'],
   label_finding: ['profile', 'artifact', 'violated_rule', 'wrong', 'right'],
@@ -203,18 +268,28 @@ function leaves(node, at, out) {
 }
 
 // The tool schema leaves create_motion_playground.timeline open; its own schema does not.
-function timelinePaths(node, at, out) {
-  for (const [key, child] of Object.entries(node || {})) {
-    if (!child || typeof child !== 'object') continue;
-    if (key === 'properties') {
-      for (const [name, value] of Object.entries(child)) {
-        if (value.type === 'string' && /path|src|url|href|image|file|folder|dir/i.test(name)) out.add(at + '.' + name);
-        timelinePaths(value, at + '.' + name, out);
-      }
-    } else {
-      timelinePaths(child, key === 'additionalProperties' ? at + '.*' : ['items', 'anyOf', 'oneOf', 'allOf', 'then', '$defs'].includes(key) || /^\d+$/.test(key) ? at : at + '.' + key, out);
+function timelinePaths(schema, at, out) {
+  // A ref may point into a sibling schema file (playground.schema.json#/...).
+  const sibling = (file) => JSON.parse(readFileSync(new URL('../src/data/motion/timeline/schemas/' + file, import.meta.url), 'utf8'));
+  const walk = (node, where, seen, doc) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.$ref) {
+      const [file, pointer] = node.$ref.split('#');
+      const target = file ? sibling(file) : doc;
+      const key = (file || doc.$id || '') + '#' + pointer;
+      const found = pointer.split('/').slice(1).reduce((part, name) => part[name], target);
+      assert.ok(found, 'unresolved ' + node.$ref);
+      if (!seen.has(key)) walk(found, where, new Set(seen).add(key), target);
     }
-  }
+    if ([].concat(node.type || []).includes('string') && !node.enum && node.const === undefined) out.add(where);
+    for (const [name, value] of Object.entries(node.properties || {})) walk(value, where + '.' + name, seen, doc);
+    for (const value of Object.values(node.patternProperties || {})) walk(value, where + '.*', seen, doc);
+    if (typeof node.additionalProperties === 'object') walk(node.additionalProperties, where + '.*', seen, doc);
+    if (node.items) [].concat(node.items).forEach((item) => walk(item, where + '[]', seen, doc));
+    for (const key of ['anyOf', 'oneOf', 'allOf']) (node[key] || []).forEach((branch) => walk(branch, where, seen, doc));
+    for (const key of ['if', 'then', 'else']) walk(node[key], where, seen, doc);
+  };
+  walk(schema, at, new Set(), schema);
   return out;
 }
 
@@ -243,4 +318,17 @@ test('every input of every tool has a stated rule', () => {
 test('the list names no input that is gone', () => {
   const found = allInputs();
   assert.deepEqual([...listed()].filter((input) => !found.has(input)), []);
+});
+
+test('every string field of the timeline schema is found, under oneOf and anyOf too', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      backdrop: { type: 'object', properties: { asset: { type: 'string' } } },
+      glyph_source: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+      layers: { type: 'array', items: { anyOf: [{ $ref: '#/$defs/layer' }] } }
+    },
+    $defs: { layer: { type: 'object', properties: { where: { type: ['string', 'null'] } } } }
+  };
+  assert.deepEqual([...timelinePaths(schema, 'timeline', new Set())].sort(), ['timeline.backdrop.asset', 'timeline.glyph_source', 'timeline.layers[].where']);
 });

@@ -1,9 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "http";
 import { randomBytes, timingSafeEqual } from "crypto";
-import { constants as fsConstants, promises as fsp } from "fs";
 import { join, resolve } from "path";
 import { z } from "zod";
-import { allowedPath } from "./safe-files.js";
+import { linkStatAllowed, ownFolders, readAllowedFile } from "./safe-files.js";
 import { tasteHome } from "./taste-store.js";
 
 // A small loopback server for motion playgrounds, separate from Raven Grab.
@@ -123,28 +122,8 @@ function keyMatches(given: string | null, key: string): boolean {
 
 // Opens without following a symlink and without blocking on a named pipe,
 // then checks the open descriptor is a regular file within the size cap.
-function playgroundPath(path: string): string {
-  return allowedPath(path, [join(tasteHome(), "playgrounds")]);
-}
-
-async function readHtmlFile(htmlPath: string): Promise<string> {
-  var handle = await fsp.open(playgroundPath(htmlPath), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  try {
-    var stats = await handle.stat();
-    if (!stats.isFile()) throw new Error("Not a regular file: " + htmlPath);
-    if (stats.size > MAX_HTML_BYTES) throw new Error("File is larger than " + MAX_HTML_BYTES + " bytes: " + htmlPath);
-    var buf = Buffer.alloc(Math.min(stats.size + 1, MAX_HTML_BYTES + 1));
-    var total = 0;
-    while (total < buf.length) {
-      var { bytesRead } = await handle.read(buf, total, buf.length - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-    if (total > MAX_HTML_BYTES) throw new Error("File is larger than " + MAX_HTML_BYTES + " bytes: " + htmlPath);
-    return buf.subarray(0, total).toString("utf8");
-  } finally {
-    await handle.close();
-  }
+function readHtmlFile(htmlPath: string): string {
+  return readAllowedFile(htmlPath, MAX_HTML_BYTES, ownFolders(tasteHome())).toString("utf8");
 }
 
 export function insertSendBlock(html: string, key: string, playgroundId: string): string | null {
@@ -232,7 +211,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     if (!entry) { sendText(res, 404, "Not found"); return; }
     var html: string;
     try {
-      html = await readHtmlFile(entry.htmlPath);
+      html = readHtmlFile(entry.htmlPath);
     } catch (err) {
       sendText(res, 500, "Could not read the playground file: " + (err as Error).message);
       return;
@@ -329,16 +308,16 @@ export async function registerPlayground(htmlPath: string, opts?: { owner?: stri
   if (typeof htmlPath !== "string" || htmlPath.trim() === "") throw new Error("html_path is required");
   var full = resolve(htmlPath);
   if (!/\.html$/i.test(full)) throw new Error("html_path must end in .html: " + full);
-  playgroundPath(full);
   var stats;
   try {
-    stats = await fsp.lstat(full);
-  } catch (_err) {
+    stats = linkStatAllowed(full, ownFolders(tasteHome()));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     throw new Error("No file at " + full);
   }
   if (stats.isSymbolicLink()) throw new Error("html_path is a symlink; pass the real file: " + full);
   if (!stats.isFile()) throw new Error("html_path is not a regular file: " + full);
-  await readHtmlFile(full);
+  readHtmlFile(full);
   var s = await startSession();
   if (opts && opts.signal instanceof AbortSignal && opts.signal.aborted) {
     var stopped = new Error("The playground was stopped before it was registered.");

@@ -109,7 +109,7 @@ export function auditDeviceFrames(
 export async function auditClipMotion(
   inputs: ClipMotionInput[],
   opts: MotionOptions = {},
-  read: (path: string) => Buffer = readFileSync
+  read: (path: string) => Buffer
 ): Promise<MotionVerdict[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to inconclusive-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;
@@ -129,7 +129,7 @@ export async function auditClipMotion(
 export async function auditFrameEdges(
   inputs: FrameEdgeInput[],
   opts: ImageEdgeOptions = {},
-  read: (path: string) => Buffer = readFileSync
+  read: (path: string) => Buffer
 ): Promise<ImageEdgeVerdict[]> {
   // @ts-ignore pngjs is intentionally optional; absence falls back to inconclusive-with-warning.
   const pngMod = (await import("pngjs").catch(() => null)) as PngModule | null;

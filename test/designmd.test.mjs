@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+// The library takes its reader and writer from the caller; these tests pass plain ones.
+const read = (file) => readFileSync(file, 'utf8');
+const io = { exists: existsSync, mkdir: (file) => mkdirSync(file, { recursive: true }), write: (file, data) => writeFileSync(file, data) };
+const withPlainFiles = (mod) => ({ ...mod,
+  initDesignMd: (file, source) => mod.initDesignMd(file, source, io),
+  updateDesignMd: (file, mutation) => mod.updateDesignMd(file, mutation, read, io) });
 
 
 // Fixtures live in temp folders, outside the server's project folder.
@@ -19,7 +27,7 @@ const distIndex = path.resolve(__dirname, '../dist/index.js');
 let designmd;
 let indexMod;
 try {
-  designmd = await import(distDesignMd);
+  designmd = withPlainFiles(await import(distDesignMd));
   indexMod = await import(distIndex);
 } catch (err) {
   const msg = `dist/designmd.js or dist/index.js not found - run \`npm run build\` first. (${err.message})`;

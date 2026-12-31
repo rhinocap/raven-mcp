@@ -12,6 +12,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distAssetIntegrity = path.resolve(__dirname, '../dist/asset-integrity.js');
@@ -159,7 +160,7 @@ test('asset integrity distinguishes uniform bottom strip from sliced bottom stri
   await writePackedPng(cleanPath, cleanPng);
   await writePackedPng(slicedPath, slicedPng);
 
-  const results = await auditAssetIntegrity([cleanPath, slicedPath]);
+  const results = await auditAssetIntegrity([cleanPath, slicedPath], {}, readFileSync);
   const clean = results.find((result) => result.path === cleanPath);
   const sliced = results.find((result) => result.path === slicedPath);
 

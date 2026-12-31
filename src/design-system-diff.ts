@@ -26,7 +26,7 @@ export function listBaselineComponents(id: string): any {
   return { id: baseline.id, label: baseline.label, provenance: baseline.provenance, components: baseline.components };
 }
 
-export function configureSource(projectDir: string, config: any, write: (path: string, data: string) => void = function(path, data) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data, "utf8"); }): SourceConfig {
+export function configureSource(projectDir: string, config: any, write: (path: string, data: string) => void): SourceConfig {
   var kind = config && config.source ? config.source.kind : undefined;
   if (kind !== "design-file") throw new Error(String(kind) + " not yet supported; only design-file is supported in MVP");
   var platform = validatePlatform(config.platform || "web-pointer");
@@ -37,11 +37,11 @@ export function configureSource(projectDir: string, config: any, write: (path: s
   return stored;
 }
 
-export function readSourceConfig(projectDir: string, read: (path: string) => string = function(path) { return readFileSync(path, "utf8"); }): SourceConfig {
+export function readSourceConfig(projectDir: string, read: (path: string) => string): SourceConfig {
   return JSON.parse(read(join(resolve(projectDir), ".raven", "design-system-source.json")));
 }
 
-export function inventoryFromDesignMd(path: string, read?: (path: string) => string): DesignSystemInventory {
+export function inventoryFromDesignMd(path: string, read: (path: string) => string): DesignSystemInventory {
   var doc = readDesignMd(path, read);
   var manifest = extractComponentManifest(doc.frontmatter);
   var diagnostics = manifest.problems.slice();

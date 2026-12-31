@@ -11,6 +11,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDeviceFrame = path.resolve(__dirname, '../dist/device-frame.js');
@@ -172,7 +173,7 @@ test('Motion - static', async () => {
 
   const results = await auditClipMotion([
     { label: 'static', firstFramePath: framePath, lastFramePath: framePath }
-  ]);
+  ], {}, readFileSync);
   const result = results[0];
 
   assert.strictEqual(result.verdict, 'static');
@@ -192,7 +193,7 @@ test('Motion - zoom', async () => {
 
   const results = await auditClipMotion([
     { label: 'zoom', firstFramePath: firstPath, lastFramePath: lastPath }
-  ]);
+  ], {}, readFileSync);
   const result = results[0];
 
   assert.ok(result.verdict === 'zoom' || result.verdict === 'pan-zoom', `verdict was ${result.verdict}`);
@@ -206,7 +207,7 @@ test('Edge truncation', async () => {
 
   await writePng(framePath, frame);
 
-  const results = await auditFrameEdges([{ label: 'edge', framePath }]);
+  const results = await auditFrameEdges([{ label: 'edge', framePath }], {}, readFileSync);
   const result = results[0];
 
   assert.strictEqual(result.verdict, 'likely-sliced');
