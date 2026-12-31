@@ -23,6 +23,10 @@ async function run(t, fn, options) {
   }
 }
 
+// The button is as wide as its label, which depends on the platform's fonts.
+const withoutTextWidth = (value) => JSON.parse(JSON.stringify(value),
+  (key, v) => (['left', 'right', 'width', 'x'].includes(key) ? undefined : v));
+
 function toggleSection(page, role) {
   return shadowEval(page, (root, value) => {
     root.querySelector(`[data-change-tray-toggle="${value}"]`).click();
@@ -50,7 +54,7 @@ test('style + instruction: payload matches the pre-change baseline, rows read ch
     const submitted = after.flatMap((section) => section.rows);
     assert.deepEqual(submitted.map((row) => [row.line1, row.line2]), before[0].rows.map((row) => [row.line1, row.line2]),
       'a row reads the same before and after Send');
-    assert.deepEqual(grabBodies.map((body) => normalizePayload(body)), baseline.styleAndInstruction,
+    assert.deepEqual(withoutTextWidth(grabBodies.map((body) => normalizePayload(body))), withoutTextWidth(baseline.styleAndInstruction),
       'the dispatched payload is unchanged');
   });
 });

@@ -100,8 +100,10 @@ test('shows the selection: margin, border, padding, content box, in the right fo
     assert.equal(box['margin-left'].text, '0');
     assert.equal(box['border-top-width'].text, '1');
     assert.equal(box['padding-right'].text, '14');
-    // button is border-box: 98.2px wide minus 28px padding and 2px border.
-    assert.equal(box.width.text, '68.2');
+    // button is border-box: its width minus 28px padding and 2px border.
+    // Measured here because the label's width depends on the platform's fonts.
+    const outer = await page.evaluate(() => document.querySelector('button.cta').getBoundingClientRect().width);
+    assert.ok(Math.abs(Number(box.width.text) - (outer - 30)) < 0.02, `content width ${box.width.text} of ${outer}`);
     const layout = await shadowEval(page, (root) => {
       const model = root.querySelector('[data-box-model]');
       const instruction = root.querySelector('[data-instruction]');
@@ -121,13 +123,14 @@ test('shows the selection: margin, border, padding, content box, in the right fo
 test('an edit in Styles shows in the box model at once', async (t) => {
   await run(t, async (page) => {
     await selectElement(page, 'button.cta');
+    const contentWidth = (await readBox(page)).width.text;
     await editStyle(page, 'padding', '18px');
     await editStyle(page, 'margin', '10px 0 0');
     const box = await readBox(page);
     assert.equal(box['padding-right'].text, '18');
     assert.equal(box['padding-right'].edited, true);
     assert.equal(box['margin-top'].text, '10');
-    assert.equal(box.width.text, '68.2', 'content width is unchanged; the border box grew');
+    assert.equal(box.width.text, contentWidth, 'content width is unchanged; the border box grew');
   });
 });
 
