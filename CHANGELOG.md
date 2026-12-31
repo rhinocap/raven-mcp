@@ -6,6 +6,8 @@ This file is the curated source. Notes for the next release are written under `[
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-31
+
 <!-- web: category=tooling kind=fix title="Local tools stay inside your project folder" -->
 
 ### Changed
