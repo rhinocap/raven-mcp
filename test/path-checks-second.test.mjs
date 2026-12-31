@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// decision_import writes to a decision store; keep it out of the real ones.
+process.env.RAVEN_DECISIONS_HOME = (await import('node:fs')).mkdtempSync((await import('node:os')).tmpdir() + '/raven-store-');
 process.env.RAVEN_NO_USAGE_LOG = '1';
 process.env.RAVEN_NO_UPDATE_CHECK = '1';
 process.env.RAVEN_NO_DAILY_DIGEST = '1';

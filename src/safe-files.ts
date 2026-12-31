@@ -63,16 +63,19 @@ function outsideText(input: string): string {
   return input + " is outside the project folder (" + (roots.join(", ") || "none: the server started in \"/\" or the home folder") + ")";
 }
 
-// Advises only a folder that exists and that the setting accepts: the input
-// itself when it is a folder, else the folder that holds it.
+// Suggests a folder only if adding it would open this very target: it exists,
+// the setting can hold its name and accepts it, and the target is inside it.
 function advice(input: string): string {
-  var full = resolve(expandHome(input));
-  var folder = full;
-  try { if (!statSync(full).isDirectory()) folder = dirname(full); } catch (_error) { folder = dirname(full); }
-  if (realOrNull(folder) === null) return ". It does not exist; use a path inside the project folder, or an existing folder that you have allowed.";
-  if (settingRoot(folder) === null) return ". The home folder and / cannot be allowed; use a folder of its own.";
-  return ". To allow it, add " + folder + " to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server, " +
-    "or to \"Folders Raven may open\" in the Claude Desktop extension settings.";
+  var target = realTarget(input);
+  if (target !== null) {
+    var folder = target;
+    try { if (!statSync(target).isDirectory()) folder = dirname(target); } catch (_error) { folder = dirname(target); }
+    if (settingRoot(folder) === folder && folder.indexOf(delimiter) === -1 && !folder.startsWith("${")) {
+      return ". To allow it, add " + folder + " to RAVEN_ALLOWED_DIRS in the Raven MCP server's env and restart the server, " +
+        "or to \"Folders Raven may open\" in the Claude Desktop extension settings.";
+    }
+  }
+  return ". Use a path inside the project folder or another folder you have allowed.";
 }
 
 function refused(input: string): PathRefused {
@@ -81,11 +84,14 @@ function refused(input: string): PathRefused {
     (ignored.length ? " Ignored in RAVEN_ALLOWED_DIRS (it takes existing folders, as absolute paths or ~/, other than / and the home folder): " + ignored.join(", ") + "." : ""));
 }
 
-/** Raven's own folders: it writes there, and opens its playgrounds from there. */
+/**
+ * Raven's own folders, where it writes playgrounds and opens them from, as the
+ * folders they resolve to. The home folder and "/" never count, by any name.
+ */
 export function ownFolders(tasteHome: string): string[] {
-  return [join(homedir(), ".raven"), tasteHome].filter(function (dir) {
-    var full = resolve(dir);
-    return full !== homedir() && full !== parse(full).root;
+  var home = realOrNull(homedir());
+  return [join(homedir(), ".raven"), tasteHome, join(tasteHome, "playgrounds")].map(realTarget).filter(function (dir): dir is string {
+    return dir !== null && dir !== home && dir !== parse(dir).root;
   });
 }
 
@@ -279,25 +285,15 @@ function assertFileUrl(url: string): void {
   if (!stat.isFile()) throw new PathRefused(path + " is not a regular file");
 }
 
-// Why a local page's request was refused, in terms of what the page says.
+// Why a local page's request was refused. Only the address the browser asked for
+// is known, not how the page wrote it.
 function pageRefusal(page: string, target: string, error: PathRefused): PathRefused {
   var path: string | null = null;
   try { path = fileURLToPath(target); } catch (_error) { /* a host, or not a path */ }
-  if (path !== null) {
-    var address = new URL(target).pathname;
-    var missing = !existsSync(path);
-    var source = "";
-    try { source = readAllowedFile(fileURLToPath(page), MAX_SOURCE_BYTES).toString("utf8"); } catch (_error) { /* no source to look at */ }
-    var written = ["\"", "'", "(", "="].some(function (before) { return source.includes(before + address); });
-    // "/assets/app.css" in a page means the site's root; on disk it is the top of the disk.
-    if (written || (missing && !existsSync(parse(path).root + path.slice(parse(path).root.length).split(sep)[0]))) {
-      return new PathRefused("The page " + page + " uses addresses that start with \"/\", such as \"" + address + "\". From a file on disk these point to the top of the disk, " +
-        "not to your project, so Raven did not open them and did not grade the page. Serve the folder with your project's preview command " +
-        "(for example \"npx vite preview\") and pass the http address.");
-    }
-    if (missing) {
-      return new PathRefused("The page " + page + " asked for " + path + ", which does not exist and is outside the project folder. Fix or remove that address in the page.");
-    }
+  if (path !== null && !existsSync(path)) {
+    return new PathRefused("The page " + page + " asked for " + path + ", which does not exist and is outside the project folder, so the page was not graded. " +
+      "If the page wrote this as an address that starts with \"/\" (\"" + new URL(target).pathname + "\"), it may mean the root of a site, which a file on disk does not have: " +
+      "serve the folder with your project's preview command (for example \"npx vite preview\") and pass the http address. Otherwise fix or remove the address.");
   }
   return new PathRefused("The page " + page + " asked for a file Raven may not open: " + error.message);
 }

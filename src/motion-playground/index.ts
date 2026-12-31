@@ -476,7 +476,8 @@ function writePlayground(input: MotionPlaygroundInput, built: Built, source: { m
   } else {
     // A generated name must never replace an earlier playground: create exclusively and draw a new id on a collision.
     const dir = join(tasteHome(), "playgrounds");
-    mkdirSync(dir, { recursive: true });
+    // Checked against the same folders that open_motion_playground accepts.
+    makeAllowedDir(dir, ownFolders(tasteHome()));
     for (let attempt = 0; ; attempt++) {
       playgroundId = idPrefix + "-" + randomBytes(2).toString("hex");
       htmlPath = join(dir, playgroundId + ".html");

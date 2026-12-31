@@ -1933,11 +1933,14 @@ function readSource(path: string): string {
 }
 
 function readAllowedSourceConfig(projectDir: string) {
+  // The folder itself first, so a refusal suggests it and not its .raven folder.
+  allowedPath(projectDir);
   return readSourceConfig(projectDir, readSource);
 }
 
 function resolveDesignSystemPath(projectDir?: string, designFilePath?: string): string {
   if (!designFilePath && !projectDir) throw new Error("Provide project_dir or design_file_path");
+  if (!designFilePath) allowedPath(projectDir!);
   var path = designFilePath ? resolve(designFilePath) : resolve(projectDir!, readAllowedSourceConfig(projectDir!).source.path);
   allowedFile(path, MAX_SOURCE_BYTES);
   return path;
@@ -9309,6 +9312,7 @@ server.tool(
   },
   async function({ project_dir, source_kind, design_file_path, platform, aliases }) {
     try {
+      allowedPath(project_dir);
       var config = configureSource(project_dir, { source: { kind: source_kind, path: design_file_path || "DESIGN.md" }, platform: platform || "web-pointer", aliases: aliases }, function(path, data) {
         makeAllowedDir(dirname(path));
         writeAllowedFile(path, data);

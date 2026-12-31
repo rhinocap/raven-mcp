@@ -1344,6 +1344,13 @@ function captureFileUrlWithoutBrowser(
     return null;
   }
 
+  // Nothing but the page itself is read here, so a page with stylesheets would be
+  // graded without its styles.
+  var stylesheets = unloadedStylesheets(html);
+  if (stylesheets.length > 0) {
+    throw new Error("Not graded: Chromium is not available, so the page's stylesheets were not loaded (" + stylesheets.join(", ") + "). Run: npx playwright install chromium");
+  }
+
   warnings.push("Browser launch failed; used file URL fallback: " + errorMessage(launchError));
   if (interactions.length > 0) {
     warnings.push("Interactions skipped: browser unavailable (file:// fallback)");
@@ -1366,6 +1373,21 @@ function captureFileUrlWithoutBrowser(
     traits: traits,
     warnings: warnings
   };
+}
+
+// Linked and imported stylesheets named in the source, comments left out.
+function unloadedStylesheets(html: string): string[] {
+  var source = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  var found: string[] = [];
+  for (var link of source.match(/<link\b[^>]*>/gi) || []) {
+    if (!/\brel\s*=\s*["']?[^"'>]*stylesheet/i.test(link)) continue;
+    var href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(link);
+    found.push((href && (href[1] || href[2] || href[3])) || "a link with no href");
+  }
+  for (var style of source.match(/<style\b[^>]*>[\s\S]*?(?:<\/style|$)/gi) || []) {
+    if (/@import\b/i.test(style)) found.push("@import");
+  }
+  return found;
 }
 
 function applyScrollSettleFallback(html: string): string {

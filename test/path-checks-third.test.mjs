@@ -3,10 +3,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.env.RAVEN_NO_USAGE_LOG = '1';
 process.env.RAVEN_NO_UPDATE_CHECK = '1';
@@ -20,6 +20,15 @@ const startCwd = process.cwd();
 const url = (file) => pathToFileURL(file).href;
 const html = (body) => '<!doctype html><html lang="en"><head><title>t</title></head><body>' + body + '</body></html>';
 
+// No decision may be written outside the fixture: a store above the project
+// stands in for the checkout's own, and must stay empty.
+const decoy = path.join(root, '.raven', 'decisions');
+const store = path.join(root, 'decisions');
+process.env.RAVEN_DECISIONS_HOME = store;
+const repoNodes = fileURLToPath(new URL('../.raven/decisions/nodes.json', import.meta.url));
+const repoNodesBefore = existsSync(repoNodes) ? readFileSync(repoNodes, 'utf8') : null;
+
+mkdirSync(decoy, { recursive: true });
 mkdirSync(project, { recursive: true });
 mkdirSync(outside);
 writeFileSync(path.join(project, 'rooted.html'), html('<link rel="stylesheet" href="/assets/app.css"><img src="/img/logo.png" alt=""><h1>a</h1>'));
@@ -30,6 +39,8 @@ writeFileSync(path.join(project, 'host.html'), html('<img src="file://evil.examp
 
 let client;
 let server;
+const { chromium } = await import('playwright').catch(() => ({ chromium: null }));
+const noBrowser = await chromium?.launch().then((b) => b.close()).then(() => false, () => 'Chromium does not start here') ?? 'no playwright';
 
 before(async () => {
   process.env.RAVEN_TASTE_HOME = path.join(root, 'taste');
@@ -64,22 +75,22 @@ async function message(name, args) {
 }
 
 for (const [page, address] of [['rooted.html', /"\/(assets\/app\.css|img\/logo\.png)"/], ['cssrooted.html', /"\/raven-no-such-dir\/bg\.png"/]]) {
-  test(page + ': addresses that start with / get a message about serving the folder', async () => {
+  test(page + ': addresses that start with / get a message about serving the folder', { skip: noBrowser }, async () => {
     const text = await message('audit_page', { url: url(path.join(project, page)) });
-    assert.match(text, /addresses that start with "\/"/);
+    assert.match(text, /address that starts with "\/"/);
     assert.match(text, address);
     assert.match(text, /preview command.*http address/s);
     assert.doesNotMatch(text, /To allow it|RAVEN_ALLOWED_DIRS/);
   });
 }
 
-test('a missing file in a parent folder is named, with no folder to add', async () => {
+test('a missing file in a parent folder is named, with no folder to add', { skip: noBrowser }, async () => {
   const text = await message('audit_page', { url: url(path.join(project, 'parent.html')) });
   assert.ok(text.includes(path.join(root, 'mono', 'shared', 'nope.css') + ', which does not exist'), text);
   assert.doesNotMatch(text, /To allow it/);
 });
 
-test('a file address with a host is said not to be opened', async () => {
+test('a file address with a host is said not to be opened', { skip: noBrowser }, async () => {
   for (const args of [{ url: 'file://evil.example/share/a.html' }, { url: url(path.join(project, 'host.html')) }]) {
     const text = await message('audit_page', args);
     assert.match(text, /file addresses with a host are not opened/);
@@ -147,4 +158,60 @@ test('no reader or writer falls back to plain file access', async () => {
   for (const run of [() => auditAssetIntegrity([file]), () => frames.auditClipMotion([{ label: 'a', firstFramePath: file, lastFramePath: file }]), () => frames.auditFrameEdges([{ label: 'a', framePath: file }])]) {
     assert.match(await run().then(JSON.stringify, String), /is not a function/);
   }
+});
+
+test('how an address was written is not guessed', { skip: noBrowser }, async () => {
+  const text = await message('audit_page', { url: url(path.join(project, 'parent.html')) });
+  assert.match(text, /If the page wrote .* may/s);
+  assert.doesNotMatch(text, /The page file:\S+ uses addresses/);
+});
+
+// What a suggestion says to add must open the very target that was refused.
+test('a folder is suggested only if adding it would open the target', async () => {
+  const elsewhere = path.join(root, 'elsewhere');
+  mkdirSync(elsewhere);
+  writeFileSync(path.join(elsewhere, 'DESIGN.md'), '---\ncolors:\n  primary: "#111111"\n---\n# f\n');
+  symlinkSync(path.join(elsewhere, 'DESIGN.md'), path.join(project, 'linked.md'));
+  assert.ok((await message('read_design_md', { path: path.join(project, 'linked.md') })).includes('add ' + elsewhere + ' to'));
+
+  const colon = path.join(root, 'folder' + path.delimiter + 'demo');
+  mkdirSync(colon);
+  assert.doesNotMatch(await message('decision_import', { repo_path: colon }), /To allow it, add/);
+
+  const designed = path.join(root, 'designed');
+  mkdirSync(path.join(designed, '.raven'), { recursive: true });
+  const text = await message('inventory_design_system', { project_dir: designed });
+  assert.ok(text.includes('add ' + designed + ' to'), text);
+});
+
+test('a linked playgrounds folder: what is created can be opened', async () => {
+  const taste = path.join(root, 'taste-linked');
+  const real = path.join(root, 'playgrounds-real');
+  mkdirSync(taste);
+  mkdirSync(real);
+  symlinkSync(real, path.join(taste, 'playgrounds'));
+  const previous = process.env.RAVEN_TASTE_HOME;
+  process.env.RAVEN_TASTE_HOME = taste;
+  try {
+    const made = await call('create_motion_playground', { motif: 'keyfob' });
+    assert.equal(made.isError, false, made.text);
+    const opened = await call('open_motion_playground', { html_path: JSON.parse(made.text).html_path });
+    assert.equal(opened.isError, false, opened.text);
+  } finally {
+    process.env.RAVEN_TASTE_HOME = previous;
+  }
+});
+
+test('the home folder under another name is not one of Raven\'s own folders', async () => {
+  const { ownFolders } = await import('../dist/safe-files.js');
+  const alias = path.join(root, 'home-alias');
+  symlinkSync(homedir(), alias);
+  const real = realpathSync(homedir());
+  assert.ok(!ownFolders(alias).some((dir) => realpathSync(path.dirname(dir)) && existsSync(dir) && realpathSync(dir) === real));
+});
+
+test('nothing was written to a decision store outside the fixture', () => {
+  assert.deepEqual(readdirSync(decoy), []);
+  assert.ok(existsSync(path.join(store, 'nodes.json')));
+  assert.equal(existsSync(repoNodes) ? readFileSync(repoNodes, 'utf8') : null, repoNodesBefore);
 });

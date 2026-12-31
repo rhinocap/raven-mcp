@@ -36,7 +36,7 @@ const RULES = {
   'audit_tap_targets url': 'page: web, data or a local file in an allowed folder, with everything it loads',
   'audit_video_playback url': 'page: web, data or a local file in an allowed folder, with everything it loads',
   'register_creative_asset uri': 'stored as text; looked for only inside an allowed folder',
-  'decision_import repo_path': 'inside an allowed folder, git directory included',
+  'decision_import repo_path': 'inside an allowed folder, git directory included; a linked worktree also reads the main repository\'s git directory when that points back',
   'decision_import doc_globs[]': 'pattern matched against files under repo_path',
   'bind_taste_surface references[].url': '.png inside an allowed folder, or web address',
   'generate_taste_portrait output_dir': 'write: an allowed folder, or a folder of Raven\'s own',
@@ -44,7 +44,7 @@ const RULES = {
   'generate_mood_board output_dir': 'write: an allowed folder, or a folder of Raven\'s own',
   'create_motion_playground timeline.fonts.*.path': 'an allowed folder, Raven\'s font folder or a system font folder',
   'create_motion_playground output_path': 'write: an allowed folder, or a folder of Raven\'s own',
-  'open_motion_playground html_path': 'Raven\'s playground folder or an allowed folder, also on reload',
+  'open_motion_playground html_path': 'Raven\'s own folders or an allowed folder, also on reload',
   'suggest_motion url': 'web address (http or https) only',
   'audit_taste url': 'page: web, data or a local file in an allowed folder, with everything it loads',
   'talon_scan url': 'page: web, data or a local file in an allowed folder, with everything it loads',
@@ -227,6 +227,64 @@ const NOT_PATH = {
   audit: ['html', 'nodes', 'source', 'screenshot', 'diff', 'intent', 'profile'],
 };
 
+// Fixed choices (enum or const strings).
+const CHOICES = {
+    "get_d4d_framework": ["stage"],
+    "get_principles": ["platform", "format"],
+    "get_pattern": ["platform", "goal"],
+    "get_business_strategy": ["stage"],
+    "search_knowledge": ["layer"],
+    "get_checklist": ["platform"],
+    "get_design_system": ["format"],
+    "start_grab_session": ["role"],
+    "capture_reference": ["owner"],
+    "search_references": ["owner"],
+    "set_template_slot": ["slots[].role"],
+    "move_grab_layer": ["operation"],
+    "get_grab_operation": ["mark"],
+    "compose_system": ["format"],
+    "audit_page": ["interactions[].event"],
+    "audit_device_frame": ["frames[].objectFit"],
+    "audit_contract": ["contract_spec.mode"],
+    "audit_api_contract": ["queries[].method", "expected_shape_schema.types.*"],
+    "audit_parity": ["checklist[].relation"],
+    "suggest_contrast_fix": ["pairs[].status", "level"],
+    "audit_url": ["themes[]", "interactions[].event"],
+    "audit_content": ["items[].type"],
+    "get_brand_system": ["format", "mode"],
+    "generate_design_system": ["style", "format"],
+    "audit_screen": ["platform"],
+    "audit_rn": ["color_scheme"],
+    "get_content_system": ["section"],
+    "get_content_principles": ["format"],
+    "get_content_pattern": ["type"],
+    "get_research_method": ["category"],
+    "get_service_pattern": ["type"],
+    "get_brand_principles": ["format"],
+    "list_creative_models": ["media_type"],
+    "list_creative_presets": ["media_type"],
+    "register_creative_asset": ["type"],
+    "create_generation_job": ["media_type", "quality"],
+    "list_generation_jobs": ["media_type"],
+    "plan_creative_campaign": ["goal"],
+    "decision_evidence": ["type"],
+    "decision_list": ["status"],
+    "create_taste_profile": ["template", "rules[].severity_default", "rules[].owner", "corpus[].verdict", "corpus[].severity"],
+    "get_taste_interview": ["mode", "depth"],
+    "bind_taste_surface": ["overrides[].severity"],
+    "record_taste_decision": ["source"],
+    "generate_mood_board": ["mode"],
+    "create_motion_playground": ["motif", "timeline.trigger", "timeline.trigger.on", "timeline.trigger.leave", "timeline.targets.*.kind", "timeline.targets.*.role", "timeline.targets.*.split", "timeline.targets.*.align", "timeline.phases[].duration", "timeline.tracks[].property", "timeline.tracks[].duration", "timeline.tracks[].easing", "timeline.tracks[].stagger.order", "timeline.params[].type", "timeline.params[].role", "timeline.params[].unit", "timeline.params[].scale", "timeline.params[].widget", "timeline.params[].action", "timeline.params[].kinds[]", "timeline.params[].default.kind", "timeline.params[].stops[].value.kind", "timeline.constraints[].op", "timeline.styles.*.display", "timeline.styles.*.flexDirection", "timeline.styles.*.flexWrap", "timeline.styles.*.alignItems", "timeline.styles.*.justifyContent", "timeline.styles.*.textAlign", "timeline.styles.*.overflow", "timeline.styles.*.whiteSpace"],
+    "suggest_motion": ["viewport", "trigger"],
+    "label_finding": ["verdict", "severity"],
+    "audit_taste": ["document_kind"],
+    "design_gauntlet": ["color_scheme"],
+    "configure_design_system_source": ["source_kind", "platform"],
+    "diff_design_system": ["baseline", "platform"],
+    "list_design_system_components": ["baseline"],
+    "audit": ["surface"]
+};
+
 let tools;
 let client;
 let server;
@@ -254,7 +312,8 @@ function leaves(node, at, out) {
   const union = node.anyOf || node.oneOf || node.allOf;
   if (union) { union.forEach((branch) => leaves(branch, at, out)); return out; }
   const types = [].concat(node.type || []);
-  if (node.enum || node.const !== undefined) return out;
+  const fixed = [].concat(node.enum || [], node.const === undefined ? [] : [node.const]);
+  if (fixed.length) { if (fixed.some((value) => typeof value === 'string')) out.add(at); return out; }
   if (types.includes('object') || node.properties) {
     const properties = Object.entries(node.properties || {});
     properties.forEach(([key, child]) => leaves(child, at ? at + '.' + key : key, out));
@@ -281,7 +340,8 @@ function timelinePaths(schema, at, out) {
       assert.ok(found, 'unresolved ' + node.$ref);
       if (!seen.has(key)) walk(found, where, new Set(seen).add(key), target);
     }
-    if ([].concat(node.type || []).includes('string') && !node.enum && node.const === undefined) out.add(where);
+    const fixed = [].concat(node.enum || [], node.const === undefined ? [] : [node.const]);
+    if ([].concat(node.type || []).includes('string') || fixed.some((value) => typeof value === 'string')) out.add(where);
     for (const [name, value] of Object.entries(node.properties || {})) walk(value, where + '.' + name, seen, doc);
     for (const value of Object.values(node.patternProperties || {})) walk(value, where + '.*', seen, doc);
     if (typeof node.additionalProperties === 'object') walk(node.additionalProperties, where + '.*', seen, doc);
@@ -308,7 +368,7 @@ function allInputs() {
   return found;
 }
 
-const listed = () => new Set(Object.keys(RULES).concat(Object.entries(NOT_PATH).flatMap(([tool, names]) => names.map((leaf) => tool + ' ' + leaf))));
+const listed = () => new Set(Object.keys(RULES).concat(Object.entries(NOT_PATH).concat(Object.entries(CHOICES)).flatMap(([tool, names]) => names.map((leaf) => tool + ' ' + leaf))));
 
 test('every input of every tool has a stated rule', () => {
   const known = listed();
@@ -328,7 +388,7 @@ test('every string field of the timeline schema is found, under oneOf and anyOf 
       glyph_source: { oneOf: [{ type: 'string' }, { type: 'null' }] },
       layers: { type: 'array', items: { anyOf: [{ $ref: '#/$defs/layer' }] } }
     },
-    $defs: { layer: { type: 'object', properties: { where: { type: ['string', 'null'] } } } }
+    $defs: { layer: { type: 'object', properties: { where: { type: ['string', 'null'] }, mode: { type: 'string', enum: ['a'] }, kind: { const: 'b' } } } }
   };
-  assert.deepEqual([...timelinePaths(schema, 'timeline', new Set())].sort(), ['timeline.backdrop.asset', 'timeline.glyph_source', 'timeline.layers[].where']);
+  assert.deepEqual([...timelinePaths(schema, 'timeline', new Set())].sort(), ['timeline.backdrop.asset', 'timeline.glyph_source', 'timeline.layers[].kind', 'timeline.layers[].mode', 'timeline.layers[].where']);
 });
