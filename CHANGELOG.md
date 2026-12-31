@@ -6,6 +6,16 @@ This file is the curated source. Notes for the next release are written under `[
 
 ## [Unreleased]
 
+<!-- web: category=tooling kind=fix title="Local tools stay inside your project folder" -->
+
+### Changed
+- **Local tools open files only inside the project folder.** Claude Desktop users name their folders once, under **Folders Raven may open** in the extension's settings. Other setups add folders with `RAVEN_ALLOWED_DIRS`.
+
+### Fixed
+- Local tools could open files outside the project folder, including a picture passed to `bind_taste_surface`.
+- A slow or very broad `schemaVersionPattern` in `audit_contract` could stall the server or return far too much text. It is now limited to 200 characters, 250 ms and 64 returned characters.
+- Unread inputs and audits that never ran are no longer graded or called clean.
+
 ## [3.1.0] - 2026-11-15
 
 ### Added
